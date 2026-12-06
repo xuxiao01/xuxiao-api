@@ -329,6 +329,7 @@ model MianjingFocusRecord {
   userId     Int               @map("user_id")
   taskId     String?           @map("task_id") @db.Uuid
   taskTitle  String?           @map("task_title")
+  allocations Json?
   startedAt  DateTime          @map("started_at") @db.Timestamptz(3)
   endedAt    DateTime          @map("ended_at") @db.Timestamptz(3)
   elapsedMs  BigInt            @map("elapsed_ms")

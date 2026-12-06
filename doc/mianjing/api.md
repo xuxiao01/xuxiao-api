@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1"]}}`。检查管理员配置、独立游客密钥，以及共享题库和个人数据表是否可访问。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1"]}}`。检查管理员配置、独立游客密钥，以及共享题库、个人数据表和专注记录的 `allocations` 字段是否可访问。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -210,9 +210,9 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | PATCH /focus-tasks/:id | 提交 title 或布尔值 completed，返回更新后的任务。 |
 | DELETE /focus-tasks/:id | 删除任务，专注历史继续保留开始时的任务名称。 |
 | GET /focus-records | 按结束时间倒序返回有效记录。 |
-| PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status 及可选 task（id、title）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
+| PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status。单任务可提交 task（id、title），多任务提交 allocations（每项包含 id、title、percent，比例合计 100）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
 | DELETE /focus-records/:id | 从明细和统计移除此轮。已删除 ID 的旧 PUT 返回 410。 |
 
 掌握程度可取 poor、fair、good 或 null。计时模式可取 count-up、countdown。正常完成使用 completed，倒计时提前结束使用 ended-early。关联任务删除后，历史可返回 task.id 为 null、task.title 为原名。删除接口成功响应中的 data 为 null。
 
-就绪接口的数据包含 personal-data-v1 时，前端可以使用这一组接口。首次发布使用空的个人数据表，浏览器旧数据通过游客本地模式保留。
+就绪接口通过 `personal-data-v1` 声明个人数据支持，通过 `focus-allocations-v1` 声明多任务时长分配支持。前端发布要求两项能力均就绪。首次发布使用空的个人数据表，浏览器旧数据通过游客本地模式保留。

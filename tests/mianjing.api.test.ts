@@ -91,6 +91,12 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
         'utf8',
       ),
     );
+    await control.query(
+      readFileSync(
+        resolve('prisma/migrations/20261206010000_add_focus_allocations/migration.sql'),
+        'utf8',
+      ),
+    );
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -318,6 +324,63 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(await db.mianjingFocusRecord.count({ where: { deletedAt: { not: null } } })).toBe(1);
   });
 
+  it('多任务分配保存在同一条专注记录，校验比例并保留任务快照', async () => {
+    const first = (await request('POST', '/focus-tasks', { title: '复习数组' })).body.data;
+    const second = (await request('POST', '/focus-tasks', { title: '整理错题' })).body.data;
+    const allocations = [
+      { id: first.id, title: first.title, percent: 40 },
+      { id: second.id, title: second.title, percent: 60 },
+    ];
+    const openedAt = Date.UTC(2026, 11, 6, 2);
+    const path = '/focus-records/' + randomUUID();
+    const input = {
+      openedAt,
+      endedAt: openedAt + 9317,
+      elapsedMs: 9317,
+      mode: 'count-up',
+      status: 'completed',
+      allocations,
+    };
+    expect(
+      (
+        await request('PUT', path, {
+          ...input,
+          allocations: [allocations[0], { ...allocations[1], percent: 50 }],
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request('PUT', path, {
+          ...input,
+          allocations: [allocations[0], { ...allocations[0], percent: 60 }],
+        })
+      ).status,
+    ).toBe(400);
+    const foreign = await db.mianjingFocusTask.create({
+      data: { userId: 1, title: '其他用户任务' },
+    });
+    expect(
+      (
+        await request('PUT', path, {
+          ...input,
+          allocations: [allocations[0], { ...allocations[1], id: foreign.id }],
+        })
+      ).status,
+    ).toBe(404);
+
+    expect((await request('PUT', path, input)).status).toBe(201);
+    expect((await request('PUT', path, input)).status).toBe(200);
+    await request('DELETE', '/focus-tasks/' + first.id);
+    expect((await request('GET', '/focus-records')).body.data).toEqual([
+      expect.objectContaining({
+        allocations,
+        elapsedMs: 9317,
+        reward: { grade: 'regular', count: 0.5 },
+      }),
+    ]);
+  });
+
   it('番茄奖励由后端按实际时长结算，倒计时提前结束只计时长', async () => {
     const openedAt = Date.UTC(2026, 11, 6, 2);
     const data = (minutes: number, status = 'completed', mode = 'countdown') => ({
@@ -352,7 +415,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -364,6 +427,24 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     } finally {
       config.MIANJING_GUEST_JWT_SECRET = previous;
     }
+  });
+
+  it('缺少分配字段时后端返回 503，恢复字段后才声明多任务支持', async () => {
+    await control.query(
+      'ALTER TABLE mianjing_focus_records RENAME COLUMN allocations TO allocations_test',
+    );
+    try {
+      const result = await request('GET', '/health', undefined, null);
+      expect(result.status).toBe(503);
+      expect(result.body).toEqual({ success: false, message: '面经服务未就绪' });
+    } finally {
+      await control.query(
+        'ALTER TABLE mianjing_focus_records RENAME COLUMN allocations_test TO allocations',
+      );
+    }
+    const restored = await request('GET', '/health', undefined, null);
+    expect(restored.status).toBe(200);
+    expect(restored.body.data.capabilities).toEqual(['personal-data-v1', 'focus-allocations-v1']);
   });
 
   it('游客独立密钥、用途、时效及入口配置；拒绝跨产品调用', async () => {

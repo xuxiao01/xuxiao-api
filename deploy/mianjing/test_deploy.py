@@ -10,6 +10,10 @@ class ClassifierTests(unittest.TestCase):
         migration = 'prisma/migrations/20261206000000_add_mianjing_personal_data/migration.sql'
         self.assertEqual(classify('feat(mianjing): 接入个人数据', ['prisma/schema.prisma', migration]), 'mianjing')
 
+    def test_focus_allocation_migration_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261206010000_add_focus_allocations/migration.sql'
+        self.assertEqual(classify('feat(mianjing): 接入多任务分配', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_shared_unchanged(self):
         self.assertEqual(classify('feat(crush-date): 更新', ['src/modules/crush-date/a.ts']), 'shared')
 
@@ -84,6 +88,31 @@ class ReadinessTests(unittest.TestCase):
                 deploy.ready('https://example.test', sha)
             self.assertEqual(get.call_count, 1)
 
+    def test_personal_data_without_focus_allocations_cannot_release(self):
+        from unittest.mock import patch
+        import deploy
+        sha = 'a' * 40
+        health = {'status': 'ready', 'apiVersion': 1, 'commit': sha, 'capabilities': ['personal-data-v1']}
+        with patch.object(deploy, 'request', return_value={'data': health}) as get:
+            with self.assertRaises(RuntimeError):
+                deploy.ready('https://example.test', sha)
+            self.assertEqual(get.call_count, 1)
+
+    def test_ready_release_still_checks_guest_permissions_and_read_routes(self):
+        from unittest.mock import patch
+        import deploy
+        sha = 'a' * 40
+        health = {
+            'status': 'ready', 'apiVersion': 1, 'commit': sha,
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1'],
+        }
+        guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
+        responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]
+        with patch.object(deploy, 'request', side_effect=responses) as get:
+            deploy.ready('https://example.test', sha)
+            self.assertEqual(get.call_count, 5)
+            self.assertEqual(get.call_args_list[2].kwargs, {'token': 'test-token'})
+
     def test_persistent_failure_still_aborts(self):
         from unittest.mock import patch
         import deploy
@@ -92,9 +121,10 @@ class ReadinessTests(unittest.TestCase):
             self.assertEqual(ready.call_count,3)
 
 
-class EnvironmentTests(unittest.TestCase):
-    def test_dotenv_roundtrip(self):
+class NodeDeploymentTests(unittest.TestCase):
+    def test_node_deployment_checks(self):
         import subprocess
         from pathlib import Path
-        result=subprocess.run(['node','--test',str(Path(__file__).with_name('env.test.cjs'))],capture_output=True,text=True)
+        tests = [str(Path(__file__).with_name(name)) for name in ('env.test.cjs', 'migrate.test.cjs')]
+        result = subprocess.run(['node', '--test', *tests], capture_output=True, text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -47,8 +47,14 @@ def processes():
 def ready(origin,sha):
     value=request(origin+'/api/mianjing/health')
     data=value.get('data',{})
-    if (data.get('status')!='ready' or data.get('apiVersion')!=1 or data.get('commit')!=sha
-        or 'personal-data-v1' not in data.get('capabilities',[])):
+    capabilities = data.get('capabilities')
+    if (
+        data.get('status') != 'ready'
+        or data.get('apiVersion') != 1
+        or data.get('commit') != sha
+        or not isinstance(capabilities, list)
+        or not all(flag in capabilities for flag in ('personal-data-v1', 'focus-allocations-v1'))
+    ):
         raise RuntimeError('API readiness, capability or commit mismatch')
     guest=request(origin+'/api/mianjing/auth/guest',body={})['data']['token']
     me=request(origin+'/api/mianjing/me',token=guest)['data']

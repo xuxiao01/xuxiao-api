@@ -68,6 +68,16 @@ export const taskPatch = z
   );
 
 const timestamp = z.number().int().min(0).max(8_640_000_000_000_000);
+const focusAllocations = z
+  .array(
+    z.object({ id: idSchema, title: name, percent: z.number().int().min(0).max(100) }).strict(),
+  )
+  .min(2)
+  .refine((tasks) => new Set(tasks.map(({ id }) => id)).size === tasks.length, '任务不能重复')
+  .refine(
+    (tasks) => tasks.reduce((sum, { percent }) => sum + percent, 0) === 100,
+    '分配比例合计必须为 100%',
+  );
 export const focusInput = z
   .object({
     openedAt: timestamp,
@@ -76,8 +86,10 @@ export const focusInput = z
     mode: z.enum(['count-up', 'countdown']),
     status: z.enum(['completed', 'ended-early']),
     task: z.object({ id: idSchema, title: name }).strict().optional(),
+    allocations: focusAllocations.optional(),
   })
   .strict()
+  .refine((value) => !value.task || !value.allocations, '任务与多任务分配不能同时提交')
   .refine((value) => value.endedAt >= value.openedAt, '结束时间不能早于开始时间')
   .refine(
     (value) => value.status !== 'ended-early' || value.mode === 'countdown',

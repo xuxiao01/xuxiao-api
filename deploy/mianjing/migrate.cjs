@@ -1,14 +1,30 @@
 'use strict';
 // Run only after the deployer has backed up the shared database.
-require('dotenv').config({ quiet: true });
 const { Client } = require('pg');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const root = '/www/wwwroot/mianjing-api';
-const allowed = new Set(['20261102000000_add_mianjing', '20261206000000_add_mianjing_personal_data']);
+const allowed = new Set([
+  '20261102000000_add_mianjing',
+  '20261206000000_add_mianjing_personal_data',
+  '20261206010000_add_focus_allocations',
+]);
 const digest = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+function pendingMigrations(migrationRoot, appliedNames) {
+  for (const name of fs.readdirSync(migrationRoot)) {
+    if (
+      fs.statSync(path.join(migrationRoot, name)).isDirectory() &&
+      !appliedNames.has(name) &&
+      !allowed.has(name)
+    )
+      throw new Error('Unapproved pending migration: ' + name);
+  }
+  return [...allowed].filter((name) => !appliedNames.has(name));
+}
+
 async function main() {
   const client = new Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
@@ -21,14 +37,7 @@ async function main() {
     const applied = rows.filter((row) => row.finished_at && !row.rolled_back_at);
     const names = new Set(applied.map((row) => row.migration_name));
     const migrationRoot = path.resolve('prisma/migrations');
-    for (const name of fs.readdirSync(migrationRoot)) {
-      if (
-        fs.statSync(path.join(migrationRoot, name)).isDirectory() &&
-        !names.has(name) &&
-        !allowed.has(name)
-      )
-        throw new Error('Unapproved pending migration: ' + name);
-    }
+    const pending = pendingMigrations(migrationRoot, names);
     for (const row of applied) {
       if (!/^[a-zA-Z0-9_]+$/.test(row.migration_name))
         throw new Error('Invalid migration identifier');
@@ -65,7 +74,6 @@ async function main() {
     fs.writeFileSync(path.join(dir, 'migrations-before.json'), JSON.stringify(applied, null, 2), {
       mode: 0o600,
     });
-    const pending = [...allowed].filter((name) => !names.has(name));
     if (pending.length) {
       const url = new URL(process.env.DATABASE_URL);
       const env = {
@@ -117,7 +125,12 @@ async function main() {
     await client.end();
   }
 }
-main().catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  require('dotenv').config({ quiet: true });
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { pendingMigrations };

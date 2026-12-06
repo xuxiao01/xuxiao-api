@@ -1,0 +1,27 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { pendingMigrations } = require('./migrate.cjs');
+
+test('only approved pending migrations can pass the mianjing database gate', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mianjing-migration-gate-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const newMigration = '20261206010000_add_focus_allocations';
+  const otherProduct = '20261025000000_add_ningxia_content_item_cities';
+  const applied = new Set([
+    '20261102000000_add_mianjing',
+    '20261206000000_add_mianjing_personal_data',
+  ]);
+  fs.mkdirSync(path.join(root, newMigration));
+  assert.deepEqual(pendingMigrations(root, applied), [newMigration]);
+
+  fs.mkdirSync(path.join(root, otherProduct));
+  assert.throws(() => pendingMigrations(root, applied), /Unapproved pending migration/);
+  applied.add(otherProduct);
+  assert.deepEqual(pendingMigrations(root, applied), [newMigration]);
+  applied.add(newMigration);
+  assert.deepEqual(pendingMigrations(root, applied), []);
+});

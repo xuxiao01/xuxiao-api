@@ -281,7 +281,8 @@ function rewardCode(input: FocusInput) {
 }
 
 function recordView(record: MianjingFocusRecord) {
-  const { id, taskId, taskTitle, startedAt, endedAt, elapsedMs, mode, rewardCode } = record;
+  const { id, taskId, taskTitle, allocations, startedAt, endedAt, elapsedMs, mode, rewardCode } =
+    record;
   const reward =
     rewardCode === 'none'
       ? null
@@ -297,6 +298,7 @@ function recordView(record: MianjingFocusRecord) {
     status: reward ? 'completed' : 'ended-early',
     reward,
     ...(taskTitle !== null && { task: { id: taskId, title: taskTitle } }),
+    ...(allocations !== null && { allocations }),
   };
 }
 
@@ -326,6 +328,13 @@ export async function saveRecord(userId: number, id: string, input: FocusInput) 
         })
       : null;
     if (task && task.userId !== userId) throw new AppError(404, '任务不存在');
+    if (input.allocations) {
+      const foreignTask = await tx.mianjingFocusTask.findFirst({
+        where: { id: { in: input.allocations.map(({ id }) => id) }, userId: { not: userId } },
+        select: { id: true },
+      });
+      if (foreignTask) throw new AppError(404, '任务不存在');
+    }
     const { count } = await tx.mianjingFocusRecord.createMany({
       skipDuplicates: true,
       data: {
@@ -333,6 +342,7 @@ export async function saveRecord(userId: number, id: string, input: FocusInput) 
         userId,
         taskId: task?.id ?? null,
         taskTitle: input.task?.title ?? null,
+        ...(input.allocations && { allocations: input.allocations }),
         startedAt: new Date(input.openedAt),
         endedAt: new Date(input.endedAt),
         elapsedMs: BigInt(input.elapsedMs),
