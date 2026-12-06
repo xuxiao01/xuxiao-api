@@ -6,6 +6,10 @@ class ClassifierTests(unittest.TestCase):
     def test_isolated_scope(self):
         self.assertEqual(classify('feat(mianjing): 上线', ['src/modules/mianjing/mianjing.routes.ts', 'src/app.ts']), 'mianjing')
 
+    def test_personal_data_migration_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261206000000_add_mianjing_personal_data/migration.sql'
+        self.assertEqual(classify('feat(mianjing): 接入个人数据', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_shared_unchanged(self):
         self.assertEqual(classify('feat(crush-date): 更新', ['src/modules/crush-date/a.ts']), 'shared')
 
@@ -70,6 +74,15 @@ class ReadinessTests(unittest.TestCase):
             deploy.wait_ready('https://example.test','a'*40)
             self.assertEqual(ready.call_count,3)
             self.assertEqual(sleep.call_count,2)
+
+    def test_old_health_contract_cannot_release_personal_data(self):
+        from unittest.mock import patch
+        import deploy
+        sha = 'a' * 40
+        with patch.object(deploy, 'request', return_value={'data': {'status': 'ready', 'apiVersion': 1, 'commit': sha}}) as get:
+            with self.assertRaises(RuntimeError):
+                deploy.ready('https://example.test', sha)
+            self.assertEqual(get.call_count, 1)
 
     def test_persistent_failure_still_aborts(self):
         from unittest.mock import patch

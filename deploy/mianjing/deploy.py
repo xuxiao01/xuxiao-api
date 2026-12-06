@@ -46,7 +46,10 @@ def processes():
 
 def ready(origin,sha):
     value=request(origin+'/api/mianjing/health')
-    if value.get('data')!={'status':'ready','apiVersion':1,'commit':sha}:raise RuntimeError('API readiness or commit mismatch')
+    data=value.get('data',{})
+    if (data.get('status')!='ready' or data.get('apiVersion')!=1 or data.get('commit')!=sha
+        or 'personal-data-v1' not in data.get('capabilities',[])):
+        raise RuntimeError('API readiness, capability or commit mismatch')
     guest=request(origin+'/api/mianjing/auth/guest',body={})['data']['token']
     me=request(origin+'/api/mianjing/me',token=guest)['data']
     if me!={'role':'guest','user':None,'isAdmin':False,'canEdit':False}:raise RuntimeError('Guest permissions incorrect')

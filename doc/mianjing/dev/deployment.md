@@ -17,12 +17,12 @@ CI 使用 Node.js 22、24，执行单元、真实 PostgreSQL 接口及发布保�
 ## 自动发布
 
 1. 上传 SHA 校验产物到 `/www/wwwroot/mianjing-api/incoming/<SHA>-<RUN>-<ATTEMPT>`，加独立文件锁并拒绝过时 main。
-2. 校验数据库已应用迁移与文件 SHA-256。已应用但未入 Git 的历史从原服务只读复制，校验后归档；唯一允许新增的是 `20261102000000_add_mianjing`。失败记录、未知待执行迁移或校验不一致均停止。
-3. 首次迁移前用 pg_dump 备份到 `/www/backup/mianjing-deploy/<release>/database.dump`，目录 700，校验 pg_restore 列表。只允许面经迁移执行，不改其他表。
+2. 校验数据库已应用迁移与文件 SHA-256。已应用但未入 Git 的历史从原服务只读复制，校验后归档；允许新增 `20261102000000_add_mianjing` 和 `20261206000000_add_mianjing_personal_data`。失败记录、未知待执行迁移或校验不一致均停止。
+3. 有白名单待执行迁移时用 pg_dump 备份到 `/www/backup/mianjing-deploy/<release>/database.dump`，目录 700，校验 pg_restore 列表。只允许面经迁移执行，不改其他表。
 4. 原子切换独立 current 链接，仅启动或重启 mianjing-api；本机就绪通过后才安装独立 Nginx include，备份配置、语法检查后平滑重载。
-5. HTTPS 检查公开 `/api/mianjing/health` 的 apiVersion=1、就绪状态和 SHA，再验证游客 /me、列表、公司库。比较共享进程 PID 和环境文件摘要，保留五个版本。
+5. HTTPS 检查公开 `/api/mianjing/health` 的 apiVersion=1、personal-data-v1、就绪状态和 SHA，再验证游客 /me、列表、公司库。比较共享进程 PID 和环境文件摘要，保留五个版本。
 
-就绪接口仅返回状态、接口版本和 SHA；缺少配置、管理员或表时 503，不暴露密钥与数据。
+就绪接口返回状态、接口版本、SHA 和能力标识；缺少配置、管理员或表时 503，不暴露密钥与数据。
 
 ## 回滚
 
@@ -31,3 +31,9 @@ CI 使用 Node.js 22、24，执行单元、真实 PostgreSQL 接口及发布保�
 手动回滚时，列出 releases，选择已验证的旧目录；将 current 原子切回对应目录，只执行 `systemctl restart mianjing-api.service`，检查 health 的 SHA 和游客接口。不得执行 pm2 restart all 或更改共享 API。
 
 前端 Actions 发布前还会执行独立后端就绪门禁。只有后端管理员、游客及其他项目回归验证完成后，才合并前端 main 发布。
+
+## 个人数据上线顺序
+
+1. 后端面经发布提交单独使用 mianjing 范围。独立发布仅放行已审查的面经迁移，执行前校验历史并创建私密备份。
+2. 确认独立服务的健康响应包含 personal-data-v1，再用管理员检查个人列表。游客的新接口应返回 403，原题库仍提供游客读取。
+3. 后端验收后发布前端。发布脚本要求健康能力标识和原有游客只读入口都通过。失败时使用已有版本切换机制；新增表和已保存记录继续保留。

@@ -19,7 +19,11 @@ export async function health(_req: Request, res: Response) {
     await prisma.$queryRaw`SELECT (SELECT COUNT(*) FROM mianjing_questions) AS questions,
       (SELECT COUNT(*) FROM mianjing_companies) AS companies,
       (SELECT COUNT(*) FROM mianjing_occurrences) AS occurrences`;
-    res.json(success({ status: 'ready', apiVersion: 1, commit }));
+    await prisma.$queryRaw`SELECT 1 FROM mianjing_notebooks, mianjing_notebook_types,
+      mianjing_notebook_problems, mianjing_focus_tasks, mianjing_focus_records LIMIT 0`;
+    res.json(
+      success({ status: 'ready', apiVersion: 1, commit, capabilities: ['personal-data-v1'] }),
+    );
   } catch {
     res.status(503).json(fail('面经服务未就绪'));
   }

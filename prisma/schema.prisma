@@ -42,6 +42,10 @@ model User {
   createdAt                  DateTime           @default(now())
   updatedAt                  DateTime           @updatedAt
   weeklyReportWeeks          WeeklyReportWeek[]
+  mianjingNotebooks          MianjingNotebook[]
+  mianjingNotebookTypes      MianjingNotebookType[]
+  mianjingFocusTasks         MianjingFocusTask[]
+  mianjingFocusRecords       MianjingFocusRecord[]
 }
 
 model WeeklyReportWeek {
@@ -263,6 +267,80 @@ model MianjingOccurrence {
   @@index([questionId, createdAt(sort: Desc), id])
   @@index([companyId])
   @@map("mianjing_occurrences")
+}
+
+model MianjingNotebook {
+  id        String                    @id @default(uuid()) @db.Uuid
+  userId    Int                       @map("user_id")
+  name      String
+  cover     String                    @default("saturn")
+  createdAt DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user      User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  problems  MianjingNotebookProblem[]
+
+  @@index([userId, createdAt(sort: Desc), id], map: "mianjing_notebooks_owner_order_idx")
+  @@map("mianjing_notebooks")
+}
+
+model MianjingNotebookType {
+  id       String                    @id @default(uuid()) @db.Uuid
+  userId   Int                       @map("user_id")
+  name     String
+  position Int
+  user     User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  problems MianjingNotebookProblem[]
+
+  @@unique([userId, position], map: "mianjing_notebook_types_owner_position_key")
+  @@map("mianjing_notebook_types")
+}
+
+model MianjingNotebookProblem {
+  id            String                @id @default(uuid()) @db.Uuid
+  notebookId    String                @map("notebook_id") @db.Uuid
+  typeId        String?               @map("type_id") @db.Uuid
+  title         String
+  url           String
+  position      Int
+  practiceCount BigInt                @default(0) @map("practice_count")
+  mastery       String?
+  notebook      MianjingNotebook      @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  type          MianjingNotebookType? @relation(fields: [typeId], references: [id], onDelete: SetNull)
+
+  @@unique([notebookId, position], map: "mianjing_notebook_problems_book_position_key")
+  @@index([typeId])
+  @@map("mianjing_notebook_problems")
+}
+
+model MianjingFocusTask {
+  id          String                @id @default(uuid()) @db.Uuid
+  userId      Int                   @map("user_id")
+  title       String
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  completedAt DateTime?             @map("completed_at") @db.Timestamptz(3)
+  user        User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  records     MianjingFocusRecord[]
+
+  @@index([userId, createdAt(sort: Desc), id], map: "mianjing_focus_tasks_owner_order_idx")
+  @@map("mianjing_focus_tasks")
+}
+
+model MianjingFocusRecord {
+  id         String            @id @db.Uuid
+  userId     Int               @map("user_id")
+  taskId     String?           @map("task_id") @db.Uuid
+  taskTitle  String?           @map("task_title")
+  startedAt  DateTime          @map("started_at") @db.Timestamptz(3)
+  endedAt    DateTime          @map("ended_at") @db.Timestamptz(3)
+  elapsedMs  BigInt            @map("elapsed_ms")
+  mode       String
+  rewardCode String            @map("reward_code")
+  deletedAt  DateTime?         @map("deleted_at") @db.Timestamptz(3)
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task       MianjingFocusTask? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([userId, endedAt(sort: Desc), id], map: "mianjing_focus_records_owner_order_idx")
+  @@index([taskId])
+  @@map("mianjing_focus_records")
 }
 
 model PrChangeLog {

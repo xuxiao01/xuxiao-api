@@ -1,0 +1,358 @@
+import type {
+  MianjingFocusRecord,
+  MianjingFocusTask,
+  MianjingNotebookProblem,
+  Prisma,
+} from '../../generated/client';
+import { prisma } from '../../lib/prisma';
+import { AppError } from '../../utils/app-error';
+import type {
+  FocusInput,
+  NotebookInput,
+  NotebookPatch,
+  ProblemInput,
+  ProgressInput,
+  TaskPatch,
+} from './personal.schema';
+
+function write<T>(userId: number, change: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return prisma.$transaction(async (tx) => {
+    // Order allocation and linked writes for this account share one transaction lock.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(19787, ${userId}::int)::text AS locked`;
+    return change(tx);
+  });
+}
+
+function requireRow<T>(row: T | null, message: string): T {
+  if (!row) throw new AppError(404, message);
+  return row;
+}
+
+const notebookSummary = {
+  id: true,
+  name: true,
+  cover: true,
+  createdAt: true,
+  _count: { select: { problems: true } },
+} satisfies Prisma.MianjingNotebookSelect;
+
+function summary({
+  _count,
+  ...notebook
+}: Prisma.MianjingNotebookGetPayload<{ select: typeof notebookSummary }>) {
+  return { ...notebook, problemCount: _count.problems };
+}
+
+function problemView({ id, title, url, typeId, practiceCount, mastery }: MianjingNotebookProblem) {
+  return { id, title, url, typeId, practiceCount: Number(practiceCount), mastery };
+}
+
+export async function listNotebooks(userId: number) {
+  const rows = await prisma.mianjingNotebook.findMany({
+    where: { userId },
+    select: notebookSummary,
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+  });
+  return rows.map(summary);
+}
+
+export async function getNotebook(userId: number, id: string) {
+  const row = requireRow(
+    await prisma.mianjingNotebook.findUnique({
+      where: { id, userId },
+      select: { ...notebookSummary, problems: { orderBy: { position: 'asc' } } },
+    }),
+    '做题本不存在',
+  );
+  const { problems, ...notebook } = row;
+  return { ...summary(notebook), problems: problems.map(problemView) };
+}
+
+export async function createNotebook(userId: number, input: NotebookInput) {
+  return summary(
+    await prisma.mianjingNotebook.create({
+      data: { userId, ...input },
+      select: notebookSummary,
+    }),
+  );
+}
+
+export async function updateNotebook(userId: number, id: string, input: NotebookPatch) {
+  return write(userId, async (tx) => {
+    requireRow(
+      await tx.mianjingNotebook.findUnique({ where: { id, userId }, select: { id: true } }),
+      '做题本不存在',
+    );
+    return summary(
+      await tx.mianjingNotebook.update({
+        where: { id, userId },
+        data: input,
+        select: notebookSummary,
+      }),
+    );
+  });
+}
+
+export async function deleteNotebook(userId: number, id: string) {
+  return write(userId, async (tx) => {
+    const { count } = await tx.mianjingNotebook.deleteMany({ where: { id, userId } });
+    if (!count) throw new AppError(404, '做题本不存在');
+  });
+}
+
+const typeView = {
+  id: true,
+  name: true,
+  _count: { select: { problems: true } },
+} satisfies Prisma.MianjingNotebookTypeSelect;
+function typeSummary({
+  id,
+  name,
+  _count,
+}: Prisma.MianjingNotebookTypeGetPayload<{ select: typeof typeView }>) {
+  return { id, name, problemCount: _count.problems };
+}
+
+export async function listTypes(userId: number) {
+  const rows = await prisma.mianjingNotebookType.findMany({
+    where: { userId },
+    select: typeView,
+    orderBy: { position: 'asc' },
+  });
+  return rows.map(typeSummary);
+}
+
+async function checkTypeName(
+  tx: Prisma.TransactionClient,
+  userId: number,
+  name: string,
+  id?: string,
+) {
+  const [result] = await tx.$queryRaw<Array<{ duplicate: boolean }>>`
+    SELECT EXISTS (
+      SELECT 1 FROM mianjing_notebook_types
+      WHERE user_id = ${userId} AND lower(name) = lower(${name})
+        AND id IS DISTINCT FROM ${id ?? null}::uuid
+    ) AS duplicate
+  `;
+  if (result?.duplicate) throw new AppError(409, '题目类型名称已存在');
+}
+
+export async function createType(userId: number, name: string) {
+  return write(userId, async (tx) => {
+    await checkTypeName(tx, userId, name);
+    const { _max } = await tx.mianjingNotebookType.aggregate({
+      where: { userId },
+      _max: { position: true },
+    });
+    return typeSummary(
+      await tx.mianjingNotebookType.create({
+        data: { userId, name, position: (_max.position ?? 0) + 1 },
+        select: typeView,
+      }),
+    );
+  });
+}
+
+export async function updateType(userId: number, id: string, name: string) {
+  return write(userId, async (tx) => {
+    requireRow(
+      await tx.mianjingNotebookType.findUnique({ where: { id, userId }, select: { id: true } }),
+      '题目类型不存在',
+    );
+    await checkTypeName(tx, userId, name, id);
+    return typeSummary(
+      await tx.mianjingNotebookType.update({
+        where: { id, userId },
+        data: { name },
+        select: typeView,
+      }),
+    );
+  });
+}
+
+export async function deleteType(userId: number, id: string) {
+  return write(userId, async (tx) => {
+    const { count } = await tx.mianjingNotebookType.deleteMany({ where: { id, userId } });
+    if (!count) throw new AppError(404, '题目类型不存在');
+  });
+}
+
+export async function addProblem(userId: number, notebookId: string, input: ProblemInput) {
+  return write(userId, async (tx) => {
+    requireRow(
+      await tx.mianjingNotebook.findUnique({
+        where: { id: notebookId, userId },
+        select: { id: true },
+      }),
+      '做题本不存在',
+    );
+    if (input.typeId) {
+      requireRow(
+        await tx.mianjingNotebookType.findUnique({
+          where: { id: input.typeId, userId },
+          select: { id: true },
+        }),
+        '题目类型不存在',
+      );
+    }
+    const { _max } = await tx.mianjingNotebookProblem.aggregate({
+      where: { notebookId },
+      _max: { position: true },
+    });
+    return problemView(
+      await tx.mianjingNotebookProblem.create({
+        data: { notebookId, ...input, position: (_max.position ?? 0) + 1 },
+      }),
+    );
+  });
+}
+
+export async function updateProgress(
+  userId: number,
+  notebookId: string,
+  id: string,
+  input: ProgressInput,
+) {
+  return write(userId, async (tx) => {
+    const where = { id, notebookId, notebook: { userId } };
+    const previous = requireRow(
+      await tx.mianjingNotebookProblem.findUnique({ where }),
+      '题目不存在',
+    );
+    if (input.kind === 'increment' && previous.practiceCount >= BigInt(Number.MAX_SAFE_INTEGER))
+      throw new AppError(409, '刷题次数已达到上限');
+    const data =
+      input.kind === 'increment'
+        ? { practiceCount: { increment: 1n } }
+        : input.kind === 'count'
+          ? { practiceCount: BigInt(input.count) }
+          : { mastery: input.mastery };
+    return problemView(await tx.mianjingNotebookProblem.update({ where, data }));
+  });
+}
+
+function taskView({ id, title, createdAt, completedAt }: MianjingFocusTask) {
+  return { id, title, createdAt: createdAt.getTime(), completedAt: completedAt?.getTime() ?? null };
+}
+
+export async function listTasks(userId: number) {
+  const rows = await prisma.mianjingFocusTask.findMany({
+    where: { userId },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+  });
+  return rows.map(taskView);
+}
+
+export async function createTask(userId: number, title: string) {
+  return taskView(await prisma.mianjingFocusTask.create({ data: { userId, title } }));
+}
+
+export async function updateTask(userId: number, id: string, input: TaskPatch) {
+  return write(userId, async (tx) => {
+    const where = { id, userId };
+    const task = requireRow(await tx.mianjingFocusTask.findUnique({ where }), '任务不存在');
+    const data = {
+      title: input.title ?? task.title,
+      completedAt:
+        input.completed === undefined
+          ? task.completedAt
+          : input.completed
+            ? (task.completedAt ?? new Date())
+            : null,
+    };
+    return taskView(await tx.mianjingFocusTask.update({ where, data }));
+  });
+}
+
+export async function deleteTask(userId: number, id: string) {
+  return write(userId, async (tx) => {
+    const { count } = await tx.mianjingFocusTask.deleteMany({ where: { id, userId } });
+    if (!count) throw new AppError(404, '任务不存在');
+  });
+}
+
+function rewardCode(input: FocusInput) {
+  if (input.status === 'ended-early') return 'none';
+  const minutes = Math.floor(input.elapsedMs / 60_000);
+  if (minutes < 25) return 'half_regular';
+  if (minutes === 25) return 'regular';
+  return minutes <= 45 ? 'silver' : 'gold';
+}
+
+function recordView(record: MianjingFocusRecord) {
+  const { id, taskId, taskTitle, startedAt, endedAt, elapsedMs, mode, rewardCode } = record;
+  const reward =
+    rewardCode === 'none'
+      ? null
+      : rewardCode === 'half_regular'
+        ? { grade: 'regular', count: 0.5 }
+        : { grade: rewardCode, count: 1 };
+  return {
+    id,
+    mode,
+    openedAt: startedAt.getTime(),
+    endedAt: endedAt.getTime(),
+    elapsedMs: Number(elapsedMs),
+    status: reward ? 'completed' : 'ended-early',
+    reward,
+    ...(taskTitle !== null && { task: { id: taskId, title: taskTitle } }),
+  };
+}
+
+export async function listRecords(userId: number) {
+  const rows = await prisma.mianjingFocusRecord.findMany({
+    where: { userId, deletedAt: null },
+    orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
+  });
+  return rows.map(recordView);
+}
+
+function usableRecord(record: MianjingFocusRecord | null, userId: number) {
+  if (!record || record.userId !== userId) throw new AppError(404, '专注记录不存在');
+  if (record.deletedAt) throw new AppError(410, '本轮专注记录已删除');
+  return recordView(record);
+}
+
+export async function saveRecord(userId: number, id: string, input: FocusInput) {
+  return write(userId, async (tx) => {
+    const existing = await tx.mianjingFocusRecord.findUnique({ where: { id } });
+    if (existing) return { created: false, record: usableRecord(existing, userId) };
+
+    const task = input.task
+      ? await tx.mianjingFocusTask.findUnique({
+          where: { id: input.task.id },
+          select: { id: true, userId: true },
+        })
+      : null;
+    if (task && task.userId !== userId) throw new AppError(404, '任务不存在');
+    const { count } = await tx.mianjingFocusRecord.createMany({
+      skipDuplicates: true,
+      data: {
+        id,
+        userId,
+        taskId: task?.id ?? null,
+        taskTitle: input.task?.title ?? null,
+        startedAt: new Date(input.openedAt),
+        endedAt: new Date(input.endedAt),
+        elapsedMs: BigInt(input.elapsedMs),
+        mode: input.mode,
+        rewardCode: rewardCode(input),
+      },
+    });
+    const saved = await tx.mianjingFocusRecord.findUnique({ where: { id } });
+    return { created: count === 1, record: usableRecord(saved, userId) };
+  });
+}
+
+export async function deleteRecord(userId: number, id: string) {
+  return write(userId, async (tx) => {
+    const where = { id, userId };
+    const record = requireRow(
+      await tx.mianjingFocusRecord.findUnique({ where, select: { deletedAt: true } }),
+      '专注记录不存在',
+    );
+    if (!record.deletedAt)
+      await tx.mianjingFocusRecord.update({ where, data: { deletedAt: new Date() } });
+  });
+}

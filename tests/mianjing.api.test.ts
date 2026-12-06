@@ -85,6 +85,12 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await control.query(
       readFileSync(resolve('prisma/migrations/20261102000000_add_mianjing/migration.sql'), 'utf8'),
     );
+    await control.query(
+      readFileSync(
+        resolve('prisma/migrations/20261206000000_add_mianjing_personal_data/migration.sql'),
+        'utf8',
+      ),
+    );
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -131,7 +137,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (createdTables) {
       await control.query('ROLLBACK');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -149,9 +155,196 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
   });
 
   beforeEach(async () => {
+    await db.mianjingFocusRecord.deleteMany();
+    await db.mianjingFocusTask.deleteMany();
+    await db.mianjingNotebook.deleteMany();
+    await db.mianjingNotebookType.deleteMany();
     await db.mianjingOccurrence.deleteMany();
     await db.mianjingQuestion.deleteMany();
     await db.mianjingCompany.deleteMany();
+  });
+
+  it('个人数据默认空，管理员和游客身份隔离，跨账号引用返回 404', async () => {
+    for (const path of ['/notebooks', '/notebook-types', '/focus-tasks', '/focus-records']) {
+      expect(await request('GET', path)).toMatchObject({
+        status: 200,
+        body: { success: true, data: [] },
+      });
+      expect((await request('GET', path, undefined, null)).status).toBe(401);
+      expect((await request('GET', path, undefined, guestToken)).status).toBe(403);
+      expect((await request('GET', path, undefined, visitorToken)).status).toBe(403);
+    }
+    const foreign = await db.mianjingNotebook.create({ data: { userId: 1, name: '他人题本' } });
+    const category = await db.mianjingNotebookType.create({
+      data: { userId: 1, name: '他人分类', position: 1 },
+    });
+    const own = (await request('POST', '/notebooks', { name: '自己的题本' })).body.data;
+    const link = { title: '两数之和', url: 'https://leetcode.cn/problems/two-sum/' };
+    expect(
+      (await request('GET', '/notebooks')).body.data.map((book: { id: string }) => book.id),
+    ).toEqual([own.id]);
+    expect((await request('GET', '/notebooks/' + foreign.id)).status).toBe(404);
+    expect((await request('PATCH', '/notebooks/' + foreign.id, { name: '修改' })).status).toBe(404);
+    expect(
+      (
+        await request('POST', '/notebooks/' + own.id + '/problems', {
+          ...link,
+          typeId: category.id,
+        })
+      ).status,
+    ).toBe(404);
+    expect((await request('POST', '/notebooks', { name: '越权', userId: 1 })).status).toBe(400);
+    expect((await request('POST', '/focus-tasks', { title: '越权任务' }, guestToken)).status).toBe(
+      403,
+    );
+  });
+
+  it('题本卡片、类型维护、录入顺序和计数走真实数据库', async () => {
+    const created = await request('POST', '/notebooks', { name: '  算法  ', cover: 'mars' });
+    expect(created).toMatchObject({
+      status: 201,
+      body: { data: { name: '算法', cover: 'mars', problemCount: 0 } },
+    });
+    const path = '/notebooks/' + created.body.data.id;
+    const renamed = await request('PATCH', path, { name: '算法二刷', cover: 'nebula' });
+    expect(renamed.body.data).toMatchObject({
+      id: created.body.data.id,
+      createdAt: created.body.data.createdAt,
+      cover: 'nebula',
+    });
+    const type = (await request('POST', '/notebook-types', { name: 'Array' })).body.data;
+    expect((await request('POST', '/notebook-types', { name: ' array ' })).status).toBe(409);
+    const punctuation = await request('POST', '/notebook-types', { name: 'A_B' });
+    expect(punctuation.status).toBe(201);
+    expect((await request('POST', '/notebook-types', { name: 'A1B' })).status).toBe(201);
+    expect((await request('POST', '/notebook-types', { name: 'a_b' })).status).toBe(409);
+
+    expect(
+      (await request('PATCH', '/notebook-types/' + type.id, { name: '数组' })).body.data.name,
+    ).toBe('数组');
+    const invalid = {
+      title: '非法链接',
+      url: 'https://leetcode.cn.example.test/problems/two-sum/',
+    };
+    expect((await request('POST', path + '/problems', invalid)).status).toBe(400);
+    const add = (title: string) =>
+      request('POST', path + '/problems', {
+        title,
+        url: 'https://leetcode.cn/problems/two-sum/',
+        typeId: type.id,
+      });
+    const first = (await add('第一道')).body.data;
+    await add('第二道');
+    expect(
+      (await request('GET', path)).body.data.problems.map(
+        (problem: { title: string }) => problem.title,
+      ),
+    ).toEqual(['第一道', '第二道']);
+    expect((await request('GET', '/notebook-types')).body.data[0]).toEqual({
+      id: type.id,
+      name: '数组',
+      problemCount: 2,
+    });
+    const progress = path + '/problems/' + first.id + '/progress';
+    const increments = await Promise.all(
+      Array.from({ length: 5 }, () => request('PATCH', progress, { kind: 'increment' })),
+    );
+    expect(
+      increments.map((result) => result.body.data.practiceCount).sort((a, b) => a - b),
+    ).toEqual([1, 2, 3, 4, 5]);
+    expect(
+      (await request('PATCH', progress, { kind: 'mastery', mastery: 'good' })).body.data.mastery,
+    ).toBe('good');
+    expect(
+      (await request('PATCH', progress, { kind: 'count', count: Number.MAX_SAFE_INTEGER })).body
+        .data.practiceCount,
+    ).toBe(Number.MAX_SAFE_INTEGER);
+    expect((await request('PATCH', progress, { kind: 'increment' })).status).toBe(409);
+    expect((await request('DELETE', '/notebook-types/' + type.id)).status).toBe(200);
+    expect(
+      (await request('GET', path)).body.data.problems.map(
+        (problem: { typeId: string | null }) => problem.typeId,
+      ),
+    ).toEqual([null, null]);
+    expect((await request('DELETE', path)).status).toBe(200);
+    expect(await db.mianjingNotebookProblem.count()).toBe(0);
+  });
+
+  it('任务完成可恢复，记录保留任务快照，删除后重试不能复活记录', async () => {
+    const task = (await request('POST', '/focus-tasks', { title: '复习数组' })).body.data;
+    const taskPath = '/focus-tasks/' + task.id;
+    const completed = (await request('PATCH', taskPath, { completed: true })).body.data;
+    expect(completed.completedAt).toEqual(expect.any(Number));
+    expect((await request('PATCH', taskPath, { completed: true })).body.data.completedAt).toBe(
+      completed.completedAt,
+    );
+    expect(
+      (await request('PATCH', taskPath, { completed: false })).body.data.completedAt,
+    ).toBeNull();
+
+    const openedAt = Date.UTC(2026, 11, 6, 2);
+    const input = {
+      openedAt,
+      endedAt: openedAt + 35 * 60_000,
+      elapsedMs: 25 * 60_000 + 59_999,
+      mode: 'count-up',
+      status: 'completed',
+      task: { id: task.id, title: '复习数组' },
+    };
+    const path = '/focus-records/' + randomUUID();
+    await request('PATCH', taskPath, { title: '复习动态规划' });
+    const saves = await Promise.all([request('PUT', path, input), request('PUT', path, input)]);
+    expect(saves.map((result) => result.status).sort()).toEqual([200, 201]);
+    expect(saves[0]?.body.data).toEqual(saves[1]?.body.data);
+    expect(saves[0]?.body.data).toMatchObject({
+      elapsedMs: input.elapsedMs,
+      reward: { grade: 'regular', count: 1 },
+      task: input.task,
+    });
+    expect((await request('DELETE', taskPath)).status).toBe(200);
+    expect((await request('GET', '/focus-records')).body.data[0].task).toEqual({
+      id: null,
+      title: '复习数组',
+    });
+    const afterRemoval = await request('PUT', '/focus-records/' + randomUUID(), input);
+    expect(afterRemoval).toMatchObject({
+      status: 201,
+      body: { data: { task: { id: null, title: '复习数组' } } },
+    });
+
+    expect((await request('DELETE', path)).status).toBe(200);
+    expect((await request('PUT', path, input)).status).toBe(410);
+    expect((await request('GET', '/focus-records')).body.data).toHaveLength(1);
+    expect(await db.mianjingFocusRecord.count({ where: { deletedAt: { not: null } } })).toBe(1);
+  });
+
+  it('番茄奖励由后端按实际时长结算，倒计时提前结束只计时长', async () => {
+    const openedAt = Date.UTC(2026, 11, 6, 2);
+    const data = (minutes: number, status = 'completed', mode = 'countdown') => ({
+      openedAt,
+      endedAt: openedAt + minutes * 60_000,
+      elapsedMs: minutes * 60_000,
+      mode,
+      status,
+    });
+    for (const [minutes, grade, count] of [
+      [24, 'regular', 0.5],
+      [25, 'regular', 1],
+      [26, 'silver', 1],
+      [45, 'silver', 1],
+      [46, 'gold', 1],
+    ] as const) {
+      expect(
+        (await request('PUT', '/focus-records/' + randomUUID(), data(minutes))).body.data.reward,
+      ).toEqual({ grade, count });
+    }
+    expect(
+      (await request('PUT', '/focus-records/' + randomUUID(), data(25, 'ended-early'))).body.data,
+    ).toMatchObject({ status: 'ended-early', elapsedMs: 25 * 60_000, reward: null });
+    expect(
+      (await request('PUT', '/focus-records/' + randomUUID(), data(25, 'ended-early', 'count-up')))
+        .status,
+    ).toBe(400);
   });
 
   it('公开就绪检查包含版本，配置缺失时 503 且不泄漏信息', async () => {
@@ -159,6 +352,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
+      capabilities: ['personal-data-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -205,12 +399,17 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(wrong.status).toBe(401);
   });
 
-  it('只有三张业务表；复用账号登录、管理员写、访客读', async () => {
+  it('八张面经业务表，原题库继续复用账号登录和访客只读', async () => {
     const rows = await control.query(
       "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'mianjing_%' ORDER BY tablename",
     );
     expect(rows.rows.map((row) => row.tablename)).toEqual([
       'mianjing_companies',
+      'mianjing_focus_records',
+      'mianjing_focus_tasks',
+      'mianjing_notebook_problems',
+      'mianjing_notebook_types',
+      'mianjing_notebooks',
       'mianjing_occurrences',
       'mianjing_questions',
     ]);

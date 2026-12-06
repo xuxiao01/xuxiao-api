@@ -16,9 +16,7 @@ pnpm dev:mianjing
 
 ## 数据库变更
 
-迁移文件：`prisma/migrations/20261102000000_add_mianjing/migration.sql`。
-
-只新增三张 mianjing 表、六个枚举、索引、检查约束及外键，放在一个 PostgreSQL DDL 事务内；不会修改 User、周报或 Crush Date 表。公司数组没有独立关联表。没有默认题目、演示记录或管理员种子数据，初始公司库为空。
+初始题库迁移为 `20261102000000_add_mianjing`。个人数据迁移 `20261206000000_add_mianjing_personal_data` 创建五张新表，在一个 PostgreSQL DDL 事务中添加约束和索引。两次迁移的完整文件位于 `prisma/migrations`，都没有业务种子数据。
 
 实现阶段只生成迁移文件和 Prisma Client，不执行生产迁移。上线前需确认数据库、管理员账号和当前全部待执行迁移，特别是仓库中其他产品尚未提交的迁移；备份数据库后，再由部署阶段应用审核过的迁移。不要为上线执行 `prisma migrate dev` 或 reset。
 
@@ -42,6 +40,6 @@ MIANJING_TEST_DATABASE_URL='postgresql://postgres@127.0.0.1:5432/mianjing_api_te
 
 ## 前端接入与发布边界
 
-前后端本轮均在 `codex/mianjing-login-api` 功能分支联调；前端接入登录、独立游客会话、服务端分页／详情／公司库及全部写入，数据管理改为云端概况。没有 snapshot、experiences、旧数据兼容或备份接口。
+前端开发时用 `API_PROXY_TARGET` 指向独立本地后端。使用测试账号联调时，将 `MIANJING_ADMIN_USER_ID` 指向测试账号的 ID。题本、题目类型、任务和完成记录从空库开始；原有浏览器数据从游客模式查看。
 
-不合并 main，不执行生产迁移，不部署。后续先审核迁移并上线后端，配置 ID 2 和独立游客密钥、验证管理员及游客，再合并前端由既有 Actions 发布。不要提前发布前端 API 版本。
+获得发布确认后，先上线已审核的独立后端迁移，再确认健康接口具备 personal-data-v1、管理员能读取个人数据、游客能读共享题库。通过后才发布前端。
