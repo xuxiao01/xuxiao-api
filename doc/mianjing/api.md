@@ -187,4 +187,32 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA"}}`。检查管理员配置、独立游客密钥与三张表可访问；未就绪 503，仅返回通用提示。部署及前端发布门禁使用，不暴露凭据或业务数据。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1"]}}`。检查管理员配置、独立游客密钥，以及共享题库和个人数据表是否可访问。未就绪返回 503 和通用提示。
+
+## 个人做题本与专注数据
+
+以下接口使用同一响应格式。登录身份需要通过面经台管理员校验，数据只从当前账号读取。未登录返回 401，游客或其他登录账号返回 403，越权访问资源返回 404。
+
+| 方法与路径 | 请求与返回 |
+|---|---|
+| GET /notebooks | 返回题本卡片，包含 id、name、cover、createdAt、problemCount。 |
+| POST /notebooks | 提交 name 和可选 cover，返回新题本卡片。 |
+| GET /notebooks/:id | 返回题本卡片和按录入顺序排列的 problems。 |
+| PATCH /notebooks/:id | 提交 name 或 cover，返回更新后的题本卡片。 |
+| DELETE /notebooks/:id | 删除题本及本内题目。 |
+| POST /notebooks/:id/problems | 提交 title、HTTPS 力扣题目链接 url、可空 typeId。 |
+| PATCH /notebooks/:id/problems/:problemId/progress | 提交 `{ kind: 'increment' }`、`{ kind: 'count', count }` 或 `{ kind: 'mastery', mastery }`，返回更新后的题目。 |
+| GET /notebook-types | 按录入顺序返回 id、name、problemCount。 |
+| POST /notebook-types、PATCH /notebook-types/:id | 提交 name，返回题目类型。 |
+| DELETE /notebook-types/:id | 把引用该类型的题目标记为未分类，并删除类型。 |
+| GET /focus-tasks | 返回 id、title、createdAt、completedAt，以毫秒时间戳表达时间。 |
+| POST /focus-tasks | 提交 title，返回新任务。 |
+| PATCH /focus-tasks/:id | 提交 title 或布尔值 completed，返回更新后的任务。 |
+| DELETE /focus-tasks/:id | 删除任务，专注历史继续保留开始时的任务名称。 |
+| GET /focus-records | 按结束时间倒序返回有效记录。 |
+| PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status 及可选 task（id、title）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
+| DELETE /focus-records/:id | 从明细和统计移除此轮。已删除 ID 的旧 PUT 返回 410。 |
+
+掌握程度可取 poor、fair、good 或 null。计时模式可取 count-up、countdown。正常完成使用 completed，倒计时提前结束使用 ended-early。关联任务删除后，历史可返回 task.id 为 null、task.title 为原名。删除接口成功响应中的 data 为 null。
+
+就绪接口的数据包含 personal-data-v1 时，前端可以使用这一组接口。首次发布使用空的个人数据表，浏览器旧数据通过游客本地模式保留。

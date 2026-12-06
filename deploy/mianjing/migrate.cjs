@@ -7,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const root = '/www/wwwroot/mianjing-api';
-const allowed = '20261102000000_add_mianjing';
+const allowed = new Set(['20261102000000_add_mianjing', '20261206000000_add_mianjing_personal_data']);
 const digest = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 async function main() {
   const client = new Client({ connectionString: process.env.DATABASE_URL });
@@ -25,7 +25,7 @@ async function main() {
       if (
         fs.statSync(path.join(migrationRoot, name)).isDirectory() &&
         !names.has(name) &&
-        name !== allowed
+        !allowed.has(name)
       )
         throw new Error('Unapproved pending migration: ' + name);
     }
@@ -65,7 +65,8 @@ async function main() {
     fs.writeFileSync(path.join(dir, 'migrations-before.json'), JSON.stringify(applied, null, 2), {
       mode: 0o600,
     });
-    if (!names.has(allowed)) {
+    const pending = [...allowed].filter((name) => !names.has(name));
+    if (pending.length) {
       const url = new URL(process.env.DATABASE_URL);
       const env = {
         ...process.env,
@@ -108,10 +109,10 @@ async function main() {
     const after = await client.query(
       'SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
-    const expected = [...new Set([...before, allowed])].sort();
+    const expected = [...new Set([...before, ...pending])].sort();
     if (JSON.stringify(after.rows.map((row) => row.migration_name)) !== JSON.stringify(expected))
       throw new Error('Unexpected migration set after deployment');
-    console.log('Migration history verified; only mianjing migration permitted');
+    console.log('Migration history verified; only approved mianjing migrations permitted');
   } finally {
     await client.end();
   }

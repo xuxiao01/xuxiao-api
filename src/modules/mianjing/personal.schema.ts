@@ -1,0 +1,92 @@
+import { z } from 'zod';
+import { idSchema } from './mianjing.schema';
+
+const name = z.string().trim().min(1, '名称不能为空').max(100, '名称最多 100 字');
+const cover = z.enum(['saturn', 'mars', 'neptune', 'nebula']);
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const mastery = z.enum(['poor', 'fair', 'good']).nullable();
+const leetCodeHosts = new Set([
+  'leetcode.cn',
+  'www.leetcode.cn',
+  'leetcode.com',
+  'www.leetcode.com',
+]);
+
+function normalizeLeetCodeUrl(value: string) {
+  if (!/^https:\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (
+      leetCodeHosts.has(url.hostname) &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      /^\/problems\/[a-z\d-]+(?:\/|$)/i.test(url.pathname)
+    )
+      return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export const notebookInput = z.object({ name, cover: cover.default('saturn') }).strict();
+export const notebookPatch = z
+  .object({ name, cover })
+  .strict()
+  .partial()
+  .refine((value) => value.name !== undefined || value.cover !== undefined, '至少提交一个修改字段');
+export const nameInput = z.object({ name }).strict();
+export const problemInput = z
+  .object({
+    title: name,
+    url: z
+      .string()
+      .trim()
+      .transform((value, context) => {
+        const url = normalizeLeetCodeUrl(value);
+        if (url) return url;
+        context.addIssue({ code: 'custom', message: '请输入有效的 HTTPS 力扣题目链接' });
+        return z.NEVER;
+      }),
+    typeId: idSchema.nullable().default(null),
+  })
+  .strict();
+export const progressInput = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('increment') }).strict(),
+  z.object({ kind: z.literal('count'), count }).strict(),
+  z.object({ kind: z.literal('mastery'), mastery }).strict(),
+]);
+
+export const taskInput = z.object({ title: name }).strict();
+export const taskPatch = z
+  .object({ title: name.optional(), completed: z.boolean().optional() })
+  .strict()
+  .refine(
+    (value) => value.title !== undefined || value.completed !== undefined,
+    '至少提交一个修改字段',
+  );
+
+const timestamp = z.number().int().min(0).max(8_640_000_000_000_000);
+export const focusInput = z
+  .object({
+    openedAt: timestamp,
+    endedAt: timestamp,
+    elapsedMs: count.min(1000),
+    mode: z.enum(['count-up', 'countdown']),
+    status: z.enum(['completed', 'ended-early']),
+    task: z.object({ id: idSchema, title: name }).strict().optional(),
+  })
+  .strict()
+  .refine((value) => value.endedAt >= value.openedAt, '结束时间不能早于开始时间')
+  .refine(
+    (value) => value.status !== 'ended-early' || value.mode === 'countdown',
+    '结束状态与计时模式不符',
+  );
+
+export type NotebookInput = z.output<typeof notebookInput>;
+export type NotebookPatch = z.output<typeof notebookPatch>;
+export type ProblemInput = z.output<typeof problemInput>;
+export type ProgressInput = z.output<typeof progressInput>;
+export type TaskPatch = z.output<typeof taskPatch>;
+export type FocusInput = z.output<typeof focusInput>;

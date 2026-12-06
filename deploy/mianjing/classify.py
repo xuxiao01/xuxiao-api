@@ -6,7 +6,8 @@ import sys
 ALLOWED = {'.gitignore', '.env.example', 'README.md', 'doc/README.md', 'package.json', 'pnpm-lock.yaml',
            'prisma/schema.prisma', 'src/app.ts', 'src/modules/index.ts', '.github/workflows/deploy.yml'}
 PREFIXES = ('src/modules/mianjing/', 'doc/mianjing/', 'deploy/mianjing/',
-            'prisma/migrations/20261102000000_add_mianjing/')
+            'prisma/migrations/20261102000000_add_mianjing/',
+            'prisma/migrations/20261206000000_add_mianjing_personal_data/')
 
 
 def classify(message, paths):
