@@ -3,6 +3,7 @@ import { success } from '../../utils/response';
 import { idSchema } from './mianjing.schema';
 import * as input from './personal.schema';
 import * as personal from './personal.service';
+import { focusSession } from './focus-session.service';
 
 const router: IRouter = Router();
 const owner = (req: Request) => req.user!.userId;
@@ -87,6 +88,8 @@ router.delete('/focus-tasks/:id', async (req, res) => {
 });
 
 router.get('/focus-records', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  await focusSession(owner(req));
   res.json(success(await personal.listRecords(owner(req))));
 });
 router.put('/focus-records/:id', async (req, res) => {

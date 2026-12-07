@@ -15,7 +15,7 @@ import type {
   TaskPatch,
 } from './personal.schema';
 
-function write<T>(userId: number, change: (tx: Prisma.TransactionClient) => Promise<T>) {
+export function write<T>(userId: number, change: (tx: Prisma.TransactionClient) => Promise<T>) {
   return prisma.$transaction(async (tx) => {
     // Order allocation and linked writes for this account share one transaction lock.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(19787, ${userId}::int)::text AS locked`;
@@ -267,10 +267,21 @@ export async function createTask(
   });
 }
 
+async function requireIdleTask(tx: Prisma.TransactionClient, userId: number, id: string) {
+  const state = await tx.mianjingFocusSession.findUnique({
+    where: { userId }, select: { roundId: true, taskSnapshot: true },
+  });
+  if (!state?.roundId) return;
+  const snapshot = state.taskSnapshot as { items: { id: string }[]; parentTask?: { id: string } };
+  if (snapshot.parentTask?.id === id || snapshot.items.some((task) => task.id === id))
+    throw new AppError(409, '本轮专注结束后再修改该任务');
+}
+
 export async function updateTask(userId: number, id: string, input: TaskPatch) {
   return write(userId, async (tx) => {
     const where = { id, userId };
     const task = requireRow(await tx.mianjingFocusTask.findUnique({ where }), '任务不存在');
+    await requireIdleTask(tx, userId, id);
     if (input.completed === true && !task.completedAt) {
       const unfinished = await tx.mianjingFocusTask.findFirst({
         where: { parentId: id, completedAt: null },
@@ -298,6 +309,7 @@ export async function updateTask(userId: number, id: string, input: TaskPatch) {
 export async function deleteTask(userId: number, id: string) {
   return write(userId, async (tx) => {
     requireRow(await tx.mianjingFocusTask.findUnique({ where: { id, userId } }), '任务不存在');
+    await requireIdleTask(tx, userId, id);
     const child = await tx.mianjingFocusTask.findFirst({
       where: { parentId: id },
       select: { id: true },
@@ -308,7 +320,7 @@ export async function deleteTask(userId: number, id: string) {
   });
 }
 
-function rewardCode(input: FocusInput) {
+export function rewardCode(input: Pick<FocusInput, 'status' | 'elapsedMs'>) {
   if (input.status === 'ended-early') return 'none';
   const minutes = Math.floor(input.elapsedMs / 60_000);
   if (minutes < 25) return 'half_regular';
@@ -316,7 +328,7 @@ function rewardCode(input: FocusInput) {
   return minutes <= 45 ? 'silver' : 'gold';
 }
 
-function recordView(record: MianjingFocusRecord) {
+export function recordView(record: MianjingFocusRecord) {
   const {
     id,
     taskId,
@@ -367,6 +379,8 @@ export async function saveRecord(userId: number, id: string, input: FocusInput) 
   return write(userId, async (tx) => {
     const existing = await tx.mianjingFocusRecord.findUnique({ where: { id } });
     if (existing) return { created: false, record: usableRecord(existing, userId) };
+    if (await tx.mianjingFocusSession.findUnique({ where: { userId }, select: { userId: true } }))
+      throw new AppError(409, '账号已启用同步计时，请刷新页面');
 
     const taskIds = input.task ? [input.task.id] : (input.allocations ?? []).map(({ id }) => id);
     const ids = input.parentTask ? [...taskIds, input.parentTask.id] : taskIds;

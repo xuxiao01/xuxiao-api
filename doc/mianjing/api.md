@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -217,4 +217,18 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 父任务的子任务全部完成后，再手动完成父任务。恢复已完成父任务后可恢复或添加子任务。对违反这些要求的操作返回 409。历史父任务归属按快照计算。历史混合记录的 `parentTask.elapsedMs` 为本父任务获分的用时，省略时计入整轮用时。该字段只在读取时返回。
 
-前端发布要求 `personal-data-v1`、`focus-allocations-v1` 和 `focus-subtasks-v1` 均就绪。
+前端发布要求 `personal-data-v1`、`focus-allocations-v1` 、`focus-subtasks-v1` 和 `focus-account-v1` 均就绪。
+
+
+### 账号计时与 Mac
+
+| 方法与路径 | 行为 |
+|---|---|
+| GET /focus-session | 返回账号当前阶段、版本、服务器时间、设置和本轮快照。 |
+| POST /focus-session/actions | 提交动作和当前 `revision`。暂停、继续、结束、确认和放弃附带 `roundId`。冲突返回 409，客户端先刷新状态。 |
+| POST /focus-devices/authorize | 管理员在网页确认 PKCE `challenge`，授权五分钟内可兑换一次。 |
+| POST /focus-devices/exchange | Mac 使用仅存于自身内存的 `verifier` 换取设备凭据，待确认或已经使用时返回 404。 |
+| GET /focus-devices | 管理员查看有效授权。 |
+| DELETE /focus-devices/:id | 管理员撤销指定 Mac。设备也可以调用 `DELETE /focus-devices/current` 撤销自身。 |
+
+设备凭据可读取计时状态，并提交开始、暂停和继续。结束、确认和放弃由网页完成。首次使用账号计时后，旧版保存接口仍可重试已存在的记录。新记录通过账号计时写入。

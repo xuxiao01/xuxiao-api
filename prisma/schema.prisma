@@ -46,6 +46,8 @@ model User {
   mianjingNotebookTypes      MianjingNotebookType[]
   mianjingFocusTasks         MianjingFocusTask[]
   mianjingFocusRecords       MianjingFocusRecord[]
+  mianjingFocusSession       MianjingFocusSession?
+  mianjingFocusDevices       MianjingFocusDevice[]
 }
 
 model WeeklyReportWeek {
@@ -347,6 +349,37 @@ model MianjingFocusRecord {
   @@index([userId, endedAt(sort: Desc), id], map: "mianjing_focus_records_owner_order_idx")
   @@index([taskId])
   @@map("mianjing_focus_records")
+}
+
+model MianjingFocusSession {
+  userId             Int       @id @map("user_id")
+  revision           Int       @default(0)
+  mode               String    @default("count-up")
+  minutes            Int       @default(25)
+  selectedTaskId     String?   @map("selected_task_id") @db.Uuid
+  excludedSubtaskIds String[]  @default([]) @map("excluded_subtask_ids") @db.Uuid
+  roundId            String?   @map("round_id") @db.Uuid
+  openedAt           DateTime? @map("opened_at") @db.Timestamptz(3)
+  runningSince       DateTime? @map("running_since") @db.Timestamptz(3)
+  endedAt            DateTime? @map("ended_at") @db.Timestamptz(3)
+  elapsedMs          BigInt    @default(0) @map("elapsed_ms")
+  taskSnapshot       Json?     @map("task_snapshot")
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mianjing_focus_sessions")
+}
+
+model MianjingFocusDevice {
+  id            String   @id @db.Uuid
+  userId        Int      @map("user_id")
+  secretHash    String   @unique @map("secret_hash")
+  pkceChallenge String?  @unique @map("pkce_challenge")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt     DateTime @map("expires_at") @db.Timestamptz(3)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mianjing_focus_devices")
 }
 
 model PrChangeLog {

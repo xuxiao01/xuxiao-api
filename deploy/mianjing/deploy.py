@@ -53,7 +53,7 @@ def ready(origin,sha):
         or data.get('apiVersion') != 1
         or data.get('commit') != sha
         or not isinstance(capabilities, list)
-        or not all(flag in capabilities for flag in ('personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1'))
+        or not all(flag in capabilities for flag in ('personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1'))
     ):
         raise RuntimeError('API readiness, capability or commit mismatch')
     guest=request(origin+'/api/mianjing/auth/guest',body={})['data']['token']

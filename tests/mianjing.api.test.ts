@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
@@ -103,6 +103,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
         'utf8',
       ),
     );
+    await control.query(readFileSync(
+      resolve('prisma/migrations/20261207010000_add_account_focus/migration.sql'), 'utf8',
+    ));
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -149,7 +152,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (createdTables) {
       await control.query('ROLLBACK');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -167,6 +170,8 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
   });
 
   beforeEach(async () => {
+    await db.mianjingFocusDevice.deleteMany();
+    await db.mianjingFocusSession.deleteMany();
     await db.mianjingFocusRecord.deleteMany();
     await db.mianjingFocusTask.deleteMany();
     await db.mianjingNotebook.deleteMany();
@@ -540,12 +545,87 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     ]);
   });
 
+  it('账号只开始一轮，跨端同步暂停、确认及幂等保存', async () => {
+    const read = () => request('GET', '/focus-session');
+    const act = (body: object) => request('POST', '/focus-session/actions', body);
+    const initial = (await read()).body.data;
+    const starts = await Promise.all([
+      act({ action: 'start', revision: initial.revision }),
+      act({ action: 'start', revision: initial.revision }),
+    ]);
+    expect(starts.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const running = (await read()).body.data;
+    expect(running.phase).toBe('running');
+    const roundId = running.round.id;
+    await db.mianjingFocusSession.update({
+      where: { userId: 2 },
+      data: { runningSince: new Date(running.serverNow - 5000) },
+    });
+    const pause = await act({ action: 'pause', revision: running.revision, roundId });
+    expect(pause.body.data.session.phase).toBe('paused');
+    const paused = (await read()).body.data;
+    expect(paused.round.elapsedMs).toBeGreaterThanOrEqual(5000);
+    const review = await act({ action: 'finish', revision: paused.revision, roundId });
+    expect(review.body.data.session.pending.id).toBe(roundId);
+    expect((await request('GET', '/focus-records')).body.data).toHaveLength(0);
+    const input = { action: 'save', revision: review.body.data.session.revision, roundId, elapsedMs: 6000 };
+    const results = await Promise.all([act(input), act(input)]);
+    expect(results.map(({ status }) => status)).toEqual([200, 200]);
+    const records = (await request('GET', '/focus-records')).body.data;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ id: roundId, elapsedMs: 6000 });
+  });
+
+  it('Mac 授权只兑换一次，仅可控制计时，撤销后立即失效', async () => {
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    expect((await request('POST', '/focus-devices/authorize', { challenge }, guestToken)).status).toBe(403);
+    expect((await request('POST', '/focus-devices/exchange', { verifier }, null)).status).toBe(404);
+    expect((await request('POST', '/focus-devices/authorize', { challenge })).status).toBe(200);
+    const bad = await request('POST', '/focus-devices/exchange', {
+      verifier: randomBytes(32).toString('base64url'),
+    }, null);
+    expect(bad.status).toBe(404);
+    const [exchanged, replay] = await Promise.all([
+      request('POST', '/focus-devices/exchange', { verifier }, null),
+      request('POST', '/focus-devices/exchange', { verifier }, null),
+    ]);
+    expect([exchanged.status, replay.status].sort()).toEqual([200, 404]);
+    const token = (exchanged.status === 200 ? exchanged : replay).body.data.token;
+    const state = (await request('GET', '/focus-session', undefined, token)).body.data;
+    expect((await request('GET', '/focus-records', undefined, token)).status).toBe(401);
+    expect((await request('POST', '/focus-session/actions', {
+      action: 'configure', revision: state.revision, minutes: 25,
+    }, token)).status).toBe(403);
+    const start = await request('POST', '/focus-session/actions', { action: 'start', revision: state.revision }, token);
+    expect(start.body.data.session.phase).toBe('running');
+    expect((await request('GET', '/focus-session')).body.data.round.id).toBe(start.body.data.session.round.id);
+    expect((await request('DELETE', '/focus-devices/current', undefined, token)).status).toBe(200);
+    expect((await request('GET', '/focus-session', undefined, token)).status).toBe(401);
+  });
+
+  it('倒计时关闭客户端后按原计划到点结算，复查不重复记账', async () => {
+    const act = (body: object) => request('POST', '/focus-session/actions', body);
+    const state = (await request('GET', '/focus-session')).body.data;
+    const config = await act({ action: 'configure', revision: state.revision, mode: 'countdown', minutes: 1 });
+    const start = await act({ action: 'start', revision: config.body.data.session.revision });
+    expect(start.status).toBe(200);
+    const openedAt = new Date(Date.now() - 70_000);
+    await db.mianjingFocusSession.update({ where: { userId: 2 }, data: { openedAt, runningSince: openedAt } });
+    const responses = await Promise.all([request('GET', '/focus-records'), request('GET', '/focus-records')]);
+    for (const response of responses) {
+      expect(response.body.data).toHaveLength(1);
+      expect(response.body.data[0]).toMatchObject({ elapsedMs: 60_000, endedAt: +openedAt + 60_000 });
+    }
+    expect((await request('GET', '/focus-session')).body.data.phase).toBe('idle');
+  });
+
   it('公开就绪检查包含版本，配置缺失时 503 且不泄漏信息', async () => {
     expect((await request('GET', '/health', undefined, null)).body.data).toEqual({
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -578,6 +658,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'personal-data-v1',
       'focus-allocations-v1',
       'focus-subtasks-v1',
+      'focus-account-v1',
     ]);
   });
 
@@ -629,13 +710,15 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(wrong.status).toBe(401);
   });
 
-  it('八张面经业务表，原题库继续复用账号登录和访客只读', async () => {
+  it('面经业务表隔离，原题库继续复用账号登录和访客只读', async () => {
     const rows = await control.query(
       "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'mianjing_%' ORDER BY tablename",
     );
     expect(rows.rows.map((row) => row.tablename)).toEqual([
       'mianjing_companies',
+      'mianjing_focus_devices',
       'mianjing_focus_records',
+      'mianjing_focus_sessions',
       'mianjing_focus_tasks',
       'mianjing_notebook_problems',
       'mianjing_notebook_types',
