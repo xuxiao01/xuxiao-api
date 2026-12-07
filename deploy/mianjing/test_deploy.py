@@ -11,7 +11,7 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(classify('feat(mianjing): 接入个人数据', ['prisma/schema.prisma', migration]), 'mianjing')
 
     def test_focus_allocation_migration_uses_isolated_deploy(self):
-        migration = 'prisma/migrations/20261206010000_add_focus_allocations/migration.sql'
+        migration = 'prisma/migrations/20261207000000_add_focus_subtasks/migration.sql'
         self.assertEqual(classify('feat(mianjing): 接入多任务分配', ['prisma/schema.prisma', migration]), 'mianjing')
 
     def test_shared_unchanged(self):
@@ -88,11 +88,11 @@ class ReadinessTests(unittest.TestCase):
                 deploy.ready('https://example.test', sha)
             self.assertEqual(get.call_count, 1)
 
-    def test_personal_data_without_focus_allocations_cannot_release(self):
+    def test_api_without_focus_subtasks_cannot_release(self):
         from unittest.mock import patch
         import deploy
         sha = 'a' * 40
-        health = {'status': 'ready', 'apiVersion': 1, 'commit': sha, 'capabilities': ['personal-data-v1']}
+        health = {'status': 'ready', 'apiVersion': 1, 'commit': sha, 'capabilities': ['personal-data-v1', 'focus-allocations-v1']}
         with patch.object(deploy, 'request', return_value={'data': health}) as get:
             with self.assertRaises(RuntimeError):
                 deploy.ready('https://example.test', sha)
@@ -104,7 +104,7 @@ class ReadinessTests(unittest.TestCase):
         sha = 'a' * 40
         health = {
             'status': 'ready', 'apiVersion': 1, 'commit': sha,
-            'capabilities': ['personal-data-v1', 'focus-allocations-v1'],
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1'],
         }
         guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
         responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]

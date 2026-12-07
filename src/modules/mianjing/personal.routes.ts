@@ -74,7 +74,7 @@ router.get('/focus-tasks', async (req, res) => {
 router.post('/focus-tasks', async (req, res) => {
   res
     .status(201)
-    .json(success(await personal.createTask(owner(req), input.taskInput.parse(req.body).title)));
+    .json(success(await personal.createTask(owner(req), input.taskInput.parse(req.body))));
 });
 router.patch('/focus-tasks/:id', async (req, res) => {
   res.json(

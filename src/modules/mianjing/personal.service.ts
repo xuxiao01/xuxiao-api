@@ -232,8 +232,14 @@ export async function updateProgress(
   });
 }
 
-function taskView({ id, title, createdAt, completedAt }: MianjingFocusTask) {
-  return { id, title, createdAt: createdAt.getTime(), completedAt: completedAt?.getTime() ?? null };
+function taskView({ id, title, parentId, createdAt, completedAt }: MianjingFocusTask) {
+  return {
+    id,
+    title,
+    parentId,
+    createdAt: createdAt.getTime(),
+    completedAt: completedAt?.getTime() ?? null,
+  };
 }
 
 export async function listTasks(userId: number) {
@@ -244,14 +250,38 @@ export async function listTasks(userId: number) {
   return rows.map(taskView);
 }
 
-export async function createTask(userId: number, title: string) {
-  return taskView(await prisma.mianjingFocusTask.create({ data: { userId, title } }));
+export async function createTask(
+  userId: number,
+  { title, parentId }: { title: string; parentId?: string },
+) {
+  return write(userId, async (tx) => {
+    if (parentId) {
+      const parent = requireRow(
+        await tx.mianjingFocusTask.findUnique({ where: { id: parentId, userId } }),
+        '父任务不存在',
+      );
+      if (parent.parentId) throw new AppError(409, '任务最多支持两层');
+      if (parent.completedAt) throw new AppError(409, '请先恢复父任务');
+    }
+    return taskView(await tx.mianjingFocusTask.create({ data: { userId, title, parentId } }));
+  });
 }
 
 export async function updateTask(userId: number, id: string, input: TaskPatch) {
   return write(userId, async (tx) => {
     const where = { id, userId };
     const task = requireRow(await tx.mianjingFocusTask.findUnique({ where }), '任务不存在');
+    if (input.completed === true && !task.completedAt) {
+      const unfinished = await tx.mianjingFocusTask.findFirst({
+        where: { parentId: id, completedAt: null },
+        select: { id: true },
+      });
+      if (unfinished) throw new AppError(409, '请先完成全部子任务');
+    }
+    if (input.completed === false && task.parentId && task.completedAt) {
+      const parent = await tx.mianjingFocusTask.findUnique({ where: { id: task.parentId } });
+      if (parent?.completedAt) throw new AppError(409, '请先恢复父任务');
+    }
     const data = {
       title: input.title ?? task.title,
       completedAt:
@@ -267,6 +297,12 @@ export async function updateTask(userId: number, id: string, input: TaskPatch) {
 
 export async function deleteTask(userId: number, id: string) {
   return write(userId, async (tx) => {
+    requireRow(await tx.mianjingFocusTask.findUnique({ where: { id, userId } }), '任务不存在');
+    const child = await tx.mianjingFocusTask.findFirst({
+      where: { parentId: id },
+      select: { id: true },
+    });
+    if (child) throw new AppError(409, '请先删除子任务');
     const { count } = await tx.mianjingFocusTask.deleteMany({ where: { id, userId } });
     if (!count) throw new AppError(404, '任务不存在');
   });
@@ -281,8 +317,18 @@ function rewardCode(input: FocusInput) {
 }
 
 function recordView(record: MianjingFocusRecord) {
-  const { id, taskId, taskTitle, allocations, startedAt, endedAt, elapsedMs, mode, rewardCode } =
-    record;
+  const {
+    id,
+    taskId,
+    taskTitle,
+    allocations,
+    parentTask,
+    startedAt,
+    endedAt,
+    elapsedMs,
+    mode,
+    rewardCode,
+  } = record;
   const reward =
     rewardCode === 'none'
       ? null
@@ -299,6 +345,7 @@ function recordView(record: MianjingFocusRecord) {
     reward,
     ...(taskTitle !== null && { task: { id: taskId, title: taskTitle } }),
     ...(allocations !== null && { allocations }),
+    ...(parentTask !== null && { parentTask }),
   };
 }
 
@@ -321,28 +368,48 @@ export async function saveRecord(userId: number, id: string, input: FocusInput) 
     const existing = await tx.mianjingFocusRecord.findUnique({ where: { id } });
     if (existing) return { created: false, record: usableRecord(existing, userId) };
 
-    const task = input.task
-      ? await tx.mianjingFocusTask.findUnique({
-          where: { id: input.task.id },
-          select: { id: true, userId: true },
+    const taskIds = input.task ? [input.task.id] : (input.allocations ?? []).map(({ id }) => id);
+    const ids = input.parentTask ? [...taskIds, input.parentTask.id] : taskIds;
+    const rows = ids.length
+      ? await tx.mianjingFocusTask.findMany({
+          where: { id: { in: ids } },
+          select: {
+            id: true,
+            userId: true,
+            parentId: true,
+            parent: { select: { id: true, title: true } },
+          },
         })
-      : null;
-    if (task && task.userId !== userId) throw new AppError(404, '任务不存在');
-    if (input.allocations) {
-      const foreignTask = await tx.mianjingFocusTask.findFirst({
-        where: { id: { in: input.allocations.map(({ id }) => id) }, userId: { not: userId } },
-        select: { id: true },
-      });
-      if (foreignTask) throw new AppError(404, '任务不存在');
+      : [];
+    if (rows.some((row) => row.userId !== userId)) throw new AppError(404, '任务不存在');
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const selected = rows.filter(({ id }) => id !== input.parentTask?.id);
+    let parentTask = input.parentTask;
+    if (parentTask) {
+      const parentId = parentTask.id;
+      if (byId.get(parentId)?.parentId || selected.some((row) => row.parentId !== parentId)) {
+        throw new AppError(409, '子任务与父任务不匹配');
+      }
+    } else {
+      // Clients with an older open page can still save a live child's attribution.
+      const parent = selected[0]?.parent;
+      if (
+        parent &&
+        selected.length === taskIds.length &&
+        selected.every((row) => row.parentId === parent.id)
+      ) {
+        parentTask = parent;
+      }
     }
     const { count } = await tx.mianjingFocusRecord.createMany({
       skipDuplicates: true,
       data: {
         id,
         userId,
-        taskId: task?.id ?? null,
+        taskId: input.task && byId.has(input.task.id) ? input.task.id : null,
         taskTitle: input.task?.title ?? null,
         ...(input.allocations && { allocations: input.allocations }),
+        ...(parentTask && { parentTask }),
         startedAt: new Date(input.openedAt),
         endedAt: new Date(input.endedAt),
         elapsedMs: BigInt(input.elapsedMs),

@@ -97,6 +97,12 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
         'utf8',
       ),
     );
+    await control.query(
+      readFileSync(
+        resolve('prisma/migrations/20261207000000_add_focus_subtasks/migration.sql'),
+        'utf8',
+      ),
+    );
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -410,12 +416,136 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     ).toBe(400);
   });
 
+  it('子任务限同账号两层，父任务须手动完成并在删除前清空子任务', async () => {
+    const root = (await request('POST', '/focus-tasks', { title: '项目' })).body.data;
+    expect(root.parentId).toBeNull();
+    const foreign = await db.mianjingFocusTask.create({
+      data: { userId: 1, title: '其他用户项目' },
+    });
+    expect(
+      (await request('POST', '/focus-tasks', { title: '跨账号', parentId: foreign.id })).status,
+    ).toBe(404);
+    const childResponse = await request('POST', '/focus-tasks', {
+      title: '实现',
+      parentId: root.id,
+    });
+    expect(childResponse.status).toBe(201);
+    const child = childResponse.body.data;
+    expect(child.parentId).toBe(root.id);
+    expect((await request('GET', '/focus-tasks')).body.data).toContainEqual(child);
+    expect(
+      (await request('POST', '/focus-tasks', { title: '第三层', parentId: child.id })).status,
+    ).toBe(409);
+    const rootPath = '/focus-tasks/' + root.id;
+    const childPath = '/focus-tasks/' + child.id;
+    expect((await request('PATCH', rootPath, { completed: true })).status).toBe(409);
+    expect((await request('DELETE', rootPath)).status).toBe(409);
+    expect((await request('PATCH', childPath, { completed: true })).status).toBe(200);
+    expect(
+      (await db.mianjingFocusTask.findUnique({ where: { id: root.id } }))?.completedAt,
+    ).toBeNull();
+    expect((await request('PATCH', rootPath, { completed: true })).status).toBe(200);
+    expect((await request('PATCH', childPath, { completed: false })).status).toBe(409);
+    expect(
+      (await request('POST', '/focus-tasks', { title: '后续', parentId: root.id })).status,
+    ).toBe(409);
+    expect((await request('PATCH', rootPath, { completed: false })).status).toBe(200);
+    expect((await request('PATCH', childPath, { completed: false })).status).toBe(200);
+    expect((await request('DELETE', childPath)).status).toBe(200);
+    expect((await request('DELETE', rootPath)).status).toBe(200);
+  });
+
+  it('子任务记录保留父任务快照，拒绝无关归属，且同一轮只保存一次', async () => {
+    const addTask = async (title: string, parentId?: string) =>
+      (await request('POST', '/focus-tasks', { title, parentId })).body.data;
+    const { id, title } = await addTask('项目');
+    const other = await addTask('另一项目');
+    const first = await addTask('实现', id);
+    const second = await addTask('验证', id);
+    const parentTask = { id, title };
+    const task = { id: first.id, title: first.title };
+    const allocations = [
+      { ...task, percent: 40 },
+      { id: second.id, title: second.title, percent: 60 },
+    ];
+    const openedAt = Date.UTC(2026, 11, 6, 2);
+    const input = {
+      openedAt,
+      endedAt: openedAt + 60_000,
+      elapsedMs: 60_000,
+      mode: 'count-up',
+      status: 'completed',
+    };
+    const singlePath = '/focus-records/' + randomUUID();
+    const multiPath = '/focus-records/' + randomUUID();
+    expect(
+      (
+        await request('PUT', singlePath, {
+          ...input,
+          task,
+          parentTask: { id: other.id, title: other.title },
+        })
+      ).status,
+    ).toBe(409);
+    expect((await request('PUT', singlePath, { ...input, parentTask })).status).toBe(400);
+    expect((await request('PUT', singlePath, { ...input, task, parentTask })).status).toBe(201);
+    expect((await request('PUT', multiPath, { ...input, allocations, parentTask })).status).toBe(
+      201,
+    );
+    expect((await request('DELETE', '/focus-tasks/' + first.id)).status).toBe(200);
+    expect((await request('PATCH', '/focus-tasks/' + id, { title: '新项目名' })).status).toBe(200);
+    expect((await request('PUT', multiPath, { ...input, allocations, parentTask })).status).toBe(
+      200,
+    );
+    const records = (await request('GET', '/focus-records')).body.data;
+    expect(records).toHaveLength(2);
+    expect(records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          parentTask,
+          task: { id: null, title: first.title },
+          elapsedMs: 60_000,
+        }),
+        expect.objectContaining({ parentTask, allocations, elapsedMs: 60_000 }),
+      ]),
+    );
+  });
+
+  it('读取历史父任务部分用时，写接口拒绝指定历史归属用时', async () => {
+    const parent = (await request('POST', '/focus-tasks', { title: '项目' })).body.data;
+    const child = (
+      await request('POST', '/focus-tasks', { title: '子任务', parentId: parent.id })
+    ).body.data;
+    const other = (await request('POST', '/focus-tasks', { title: '其他事项' })).body.data;
+    const id = randomUUID();
+    const path = '/focus-records/' + id;
+    const openedAt = Date.UTC(2026, 11, 6, 2);
+    const input = {
+      openedAt,
+      endedAt: openedAt + 60_000,
+      elapsedMs: 60_000,
+      mode: 'count-up',
+      status: 'completed',
+      allocations: [
+        { id: child.id, title: child.title, percent: 40 },
+        { id: other.id, title: other.title, percent: 60 },
+      ],
+    };
+    const parentTask = { id: parent.id, title: parent.title, elapsedMs: 24_000 };
+    expect((await request('PUT', path, { ...input, parentTask })).status).toBe(400);
+    expect((await request('PUT', path, input)).status).toBe(201);
+    await db.mianjingFocusRecord.update({ where: { id }, data: { parentTask } });
+    expect((await request('GET', '/focus-records')).body.data).toEqual([
+      expect.objectContaining({ id, elapsedMs: 60_000, allocations: input.allocations, parentTask }),
+    ]);
+  });
+
   it('公开就绪检查包含版本，配置缺失时 503 且不泄漏信息', async () => {
     expect((await request('GET', '/health', undefined, null)).body.data).toEqual({
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -444,7 +574,26 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     }
     const restored = await request('GET', '/health', undefined, null);
     expect(restored.status).toBe(200);
-    expect(restored.body.data.capabilities).toEqual(['personal-data-v1', 'focus-allocations-v1']);
+    expect(restored.body.data.capabilities).toEqual([
+      'personal-data-v1',
+      'focus-allocations-v1',
+      'focus-subtasks-v1',
+    ]);
+  });
+
+  it('缺少子任务迁移字段时后端返回通用 503', async () => {
+    await control.query(
+      'ALTER TABLE mianjing_focus_tasks RENAME COLUMN parent_id TO parent_id_test',
+    );
+    try {
+      const result = await request('GET', '/health', undefined, null);
+      expect(result.status).toBe(503);
+      expect(result.body).toEqual({ success: false, message: '面经服务未就绪' });
+    } finally {
+      await control.query(
+        'ALTER TABLE mianjing_focus_tasks RENAME COLUMN parent_id_test TO parent_id',
+      );
+    }
   });
 
   it('游客独立密钥、用途、时效及入口配置；拒绝跨产品调用', async () => {

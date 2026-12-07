@@ -8,7 +8,8 @@ ALLOWED = {'.gitignore', '.env.example', 'README.md', 'doc/README.md', 'package.
 PREFIXES = ('src/modules/mianjing/', 'doc/mianjing/', 'deploy/mianjing/',
             'prisma/migrations/20261102000000_add_mianjing/',
             'prisma/migrations/20261206000000_add_mianjing_personal_data/',
-            'prisma/migrations/20261206010000_add_focus_allocations/')
+            'prisma/migrations/20261206010000_add_focus_allocations/',
+            'prisma/migrations/20261207000000_add_focus_subtasks/')
 
 
 def classify(message, paths):

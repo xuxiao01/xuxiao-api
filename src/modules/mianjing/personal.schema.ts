@@ -58,7 +58,7 @@ export const progressInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mastery'), mastery }).strict(),
 ]);
 
-export const taskInput = z.object({ title: name }).strict();
+export const taskInput = z.object({ title: name, parentId: idSchema.optional() }).strict();
 export const taskPatch = z
   .object({ title: name.optional(), completed: z.boolean().optional() })
   .strict()
@@ -68,10 +68,9 @@ export const taskPatch = z
   );
 
 const timestamp = z.number().int().min(0).max(8_640_000_000_000_000);
+const taskSnapshot = z.object({ id: idSchema, title: name }).strict();
 const focusAllocations = z
-  .array(
-    z.object({ id: idSchema, title: name, percent: z.number().int().min(0).max(100) }).strict(),
-  )
+  .array(taskSnapshot.extend({ percent: z.number().int().min(0).max(100) }))
   .min(2)
   .refine((tasks) => new Set(tasks.map(({ id }) => id)).size === tasks.length, '任务不能重复')
   .refine(
@@ -85,11 +84,18 @@ export const focusInput = z
     elapsedMs: count.min(1000),
     mode: z.enum(['count-up', 'countdown']),
     status: z.enum(['completed', 'ended-early']),
-    task: z.object({ id: idSchema, title: name }).strict().optional(),
+    task: taskSnapshot.optional(),
     allocations: focusAllocations.optional(),
+    parentTask: taskSnapshot.optional(),
   })
   .strict()
   .refine((value) => !value.task || !value.allocations, '任务与多任务分配不能同时提交')
+  .refine(
+    ({ parentTask, task, allocations }) =>
+      !parentTask ||
+      (task ? task.id !== parentTask.id : allocations?.every(({ id }) => id !== parentTask.id)),
+    '父任务必须关联本轮子任务',
+  )
   .refine((value) => value.endedAt >= value.openedAt, '结束时间不能早于开始时间')
   .refine(
     (value) => value.status !== 'ended-early' || value.mode === 'countdown',

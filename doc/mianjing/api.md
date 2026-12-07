@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1"]}}`。检查管理员配置、独立游客密钥，以及共享题库、个人数据表和专注记录的 `allocations` 字段是否可访问。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -205,14 +205,16 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | GET /notebook-types | 按录入顺序返回 id、name、problemCount。 |
 | POST /notebook-types、PATCH /notebook-types/:id | 提交 name，返回题目类型。 |
 | DELETE /notebook-types/:id | 把引用该类型的题目标记为未分类，并删除类型。 |
-| GET /focus-tasks | 返回 id、title、createdAt、completedAt，以毫秒时间戳表达时间。 |
-| POST /focus-tasks | 提交 title，返回新任务。 |
+| GET /focus-tasks | 返回 id、title、可空的 parentId、createdAt、completedAt，以毫秒时间戳表达时间。 |
+| POST /focus-tasks | 提交 title 和可选 parentId。父任务必须是同账号一级待办任务。 |
 | PATCH /focus-tasks/:id | 提交 title 或布尔值 completed，返回更新后的任务。 |
-| DELETE /focus-tasks/:id | 删除任务，专注历史继续保留开始时的任务名称。 |
+| DELETE /focus-tasks/:id | 有子任务时返回 409。删除任务后保留历史任务名称及父任务快照。 |
 | GET /focus-records | 按结束时间倒序返回有效记录。 |
-| PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status。单任务可提交 task（id、title），多任务提交 allocations（每项包含 id、title、percent，比例合计 100）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
+| PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status。单任务可提交 task（id、title），多任务提交 allocations（每项包含 id、title、percent，比例合计 100）。为子任务计时时可附 parentTask（id、title）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
 | DELETE /focus-records/:id | 从明细和统计移除此轮。已删除 ID 的旧 PUT 返回 410。 |
 
 掌握程度可取 poor、fair、good 或 null。计时模式可取 count-up、countdown。正常完成使用 completed，倒计时提前结束使用 ended-early。关联任务删除后，历史可返回 task.id 为 null、task.title 为原名。删除接口成功响应中的 data 为 null。
 
-就绪接口通过 `personal-data-v1` 声明个人数据支持，通过 `focus-allocations-v1` 声明多任务时长分配支持。前端发布要求两项能力均就绪。首次发布使用空的个人数据表，浏览器旧数据通过游客本地模式保留。
+父任务的子任务全部完成后，再手动完成父任务。恢复已完成父任务后可恢复或添加子任务。对违反这些要求的操作返回 409。历史父任务归属按快照计算。历史混合记录的 `parentTask.elapsedMs` 为本父任务获分的用时，省略时计入整轮用时。该字段只在读取时返回。
+
+前端发布要求 `personal-data-v1`、`focus-allocations-v1` 和 `focus-subtasks-v1` 均就绪。

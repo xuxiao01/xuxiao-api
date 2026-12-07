@@ -314,13 +314,17 @@ model MianjingNotebookProblem {
 model MianjingFocusTask {
   id          String                @id @default(uuid()) @db.Uuid
   userId      Int                   @map("user_id")
+  parentId    String?               @map("parent_id") @db.Uuid
   title       String
   createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   completedAt DateTime?             @map("completed_at") @db.Timestamptz(3)
   user        User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent      MianjingFocusTask?    @relation("MianjingFocusSubtasks", fields: [parentId], references: [id], onDelete: Restrict)
+  children    MianjingFocusTask[]   @relation("MianjingFocusSubtasks")
   records     MianjingFocusRecord[]
 
   @@index([userId, createdAt(sort: Desc), id], map: "mianjing_focus_tasks_owner_order_idx")
+  @@index([parentId])
   @@map("mianjing_focus_tasks")
 }
 
@@ -330,6 +334,7 @@ model MianjingFocusRecord {
   taskId     String?           @map("task_id") @db.Uuid
   taskTitle  String?           @map("task_title")
   allocations Json?
+  parentTask  Json?             @map("parent_task")
   startedAt  DateTime          @map("started_at") @db.Timestamptz(3)
   endedAt    DateTime          @map("ended_at") @db.Timestamptz(3)
   elapsedMs  BigInt            @map("elapsed_ms")
