@@ -232,3 +232,13 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | DELETE /focus-devices/:id | 管理员撤销指定 Mac。设备也可以调用 `DELETE /focus-devices/current` 撤销自身。 |
 
 设备凭据可读取计时状态，并提交开始、暂停和继续。结束、确认和放弃由网页完成。首次使用账号计时后，旧版保存接口仍可重试已存在的记录。新记录通过账号计时写入。
+
+结算时可在 `POST /focus-session/actions` 的 `save` 动作中传入可选的 `additionalTaskIds`。只允许补选当前账号同一父任务下未完成的子任务，不能与计时快照或本次补选中的其他 ID 重复。任务总数上限为 1000。省略该字段时沿用原有保存方式，下一轮勾选状态不受影响。
+
+例如，原快照中只有一项时，可将 60 秒按 70% 和 30% 分给原任务和补选任务。
+
+```json
+{"action":"save","roundId":"016bd9ea-5486-44bc-b8d0-f5ebfe627329","revision":3,"elapsedMs":60000,"additionalTaskIds":["879eba40-349f-4245-a111-a253aecbb064"],"shares":[70,30]}
+```
+
+成功后返回 `data.session` 和 `data.record`，其中 `record.allocations` 按原快照顺序再加补选顺序排列，包含服务端确认的任务 ID、名称和百分比。比例数目或总和错误返回 400，补选任务已失效返回 409，保留待确认轮次。

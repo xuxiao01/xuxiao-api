@@ -62,16 +62,38 @@ async function taskSelection(db: Reader, session: State) {
   return { label, snapshot, canStart: snapshot.items.length > 0 };
 }
 
-function roundTasks(session: State): { task?: Task; tasks?: Task[]; parentTask?: Task } {
-  const { items, parentTask } = session.taskSnapshot as Snapshot;
+function roundTasks({ items, parentTask }: Snapshot): { task?: Task; tasks?: Task[]; parentTask?: Task } {
   return {
     ...(items.length > 1 ? { tasks: items } : items.length ? { task: items[0] } : {}),
     ...(parentTask && { parentTask }),
   };
 }
 
-function pendingRecord(session: State) {
-  const { tasks, ...fields } = roundTasks(session);
+async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: string[]): Promise<Snapshot> {
+  const snapshot = state.taskSnapshot as Snapshot;
+  if (!ids) return snapshot;
+  const { items, parentTask } = snapshot;
+  if (!parentTask || !items.length || items.length + ids.length > 1_000)
+    throw new AppError(400, '本轮不能补选这些子任务');
+  const allIds = [...items.map(({ id }) => id), ...ids];
+  if (new Set(allIds).size !== allIds.length) throw new AppError(400, '子任务不能重复');
+
+  const children = await tx.mianjingFocusTask.findMany({
+    where: { id: { in: ids }, userId: state.userId, parentId: parentTask.id, completedAt: null },
+    select: { id: true, title: true },
+  });
+  const byId = new Map(children.map((child) => [child.id, child]));
+  // Keep the frozen order and append in request order, independent of database ordering.
+  const added = ids.map((id) => {
+    const task = byId.get(id);
+    if (!task) throw new AppError(409, '补选的子任务已不可用，请撤销后重新选择');
+    return task;
+  });
+  return { parentTask, items: [...items, ...added] };
+}
+
+function pendingRecord(session: State, snapshot = session.taskSnapshot as Snapshot) {
+  const { tasks, ...fields } = roundTasks(snapshot);
   const elapsedMs = Number(session.elapsedMs);
   const status = session.mode === 'countdown' && elapsedMs < session.minutes * minuteMs
     ? 'ended-early' as const : 'completed' as const;
@@ -112,7 +134,7 @@ async function view(db: Reader, session: State, now: Date) {
     canStart: selection?.canStart ?? false,
     editableDuration: pending !== null && (session.mode === 'count-up' || pending.status === 'ended-early'),
     round: currentPhase === 'running' || currentPhase === 'paused' ? {
-      ...roundTasks(session), id: session.roundId!, openedAt: +session.openedAt!,
+      ...roundTasks(snapshot!), id: session.roundId!, openedAt: +session.openedAt!,
       elapsedMs: Number(session.elapsedMs), runningSince: session.runningSince?.getTime() ?? null,
     } : null,
     pending,
@@ -247,7 +269,7 @@ export async function applyFocusAction(
       }
       case 'save': {
         requirePhase(currentPhase === 'review');
-        const candidate = pendingRecord(state);
+        const candidate = pendingRecord(state, await reviewTasks(tx, state, input.additionalTaskIds));
         if (candidate.allocations) {
           const shares = input.shares;
           if (!shares || shares.length !== candidate.allocations.length ||

@@ -576,6 +576,58 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(records[0]).toMatchObject({ id: roundId, elapsedMs: 6000 });
   });
 
+  it.each([1, 2])('原有 %i 项时可按补选顺序保存，校验归属且不改变下轮选择', async (count) => {
+    const act = (body: object) => request('POST', '/focus-session/actions', body);
+    const add = async (title: string, parentId?: string, userId = 2) =>
+      db.mianjingFocusTask.create({ data: { userId, title, parentId } });
+    const parent = await add('项目');
+    const a = await add('甲', parent.id);
+    const b = await add('乙', parent.id);
+    const c = await add('丙', parent.id);
+    const d = await add('丁', parent.id);
+    const foreign = await add('另一个账号', undefined, 1);
+    const other = await add('另一组', (await add('其他')).id);
+    const excludedSubtaskIds = [c.id, d.id, ...(count === 1 ? [b.id] : [])];
+    const config = await act({ action: 'configure', revision: 0, selectedTaskId: parent.id, excludedSubtaskIds });
+    const start = (await act({ action: 'start', revision: config.body.data.session.revision })).body.data.session;
+    const roundId = start.round.id;
+    await db.mianjingFocusSession.update({
+      where: { userId: 2 }, data: { runningSince: new Date(start.serverNow - 5000) },
+    });
+    const review = (await act({ action: 'finish', revision: start.revision, roundId })).body.data.session;
+    const original = review.pending.allocations ?? [review.pending.task];
+    expect(original).toHaveLength(count);
+    const shares = count === 1 ? [70, 10, 20] : [30, 40, 10, 20];
+    const input = {
+      action: 'save', roundId, revision: review.revision, elapsedMs: 60_000,
+      additionalTaskIds: [d.id, c.id], shares,
+    };
+    for (const id of [foreign.id, other.id, randomUUID(), parent.id]) {
+      expect((await act({ ...input, additionalTaskIds: [id, c.id] })).status).toBe(409);
+    }
+    for (const id of [a.id, c.id]) {
+      expect((await act({ ...input, additionalTaskIds: [id, c.id] })).status).toBe(400);
+    }
+    expect((await act({ ...input, shares: [50, 50] })).status).toBe(400);
+    expect((await act({ ...input, shares: shares.map(() => 0) })).status).toBe(400);
+    await db.mianjingFocusTask.update({ where: { id: c.id }, data: { completedAt: new Date() } });
+    expect((await act(input)).status).toBe(409);
+    expect((await request('GET', '/focus-session')).body.data.phase).toBe('review');
+    expect(await db.mianjingFocusRecord.count()).toBe(0);
+    await db.mianjingFocusTask.update({ where: { id: c.id }, data: { completedAt: null, title: '新丙' } });
+    const result = await act(input);
+    expect(result.status).toBe(200);
+    const { session, record } = result.body.data;
+    expect(session.excludedSubtaskIds).toEqual(config.body.data.session.excludedSubtaskIds);
+    expect(record.task).toBeUndefined();
+    expect(record.parentTask.id).toBe(parent.id);
+    expect(record.allocations).toEqual(
+      [...original, d, { ...c, title: '新丙' }].map(({ id, title }, index) => ({ id, title, percent: shares[index] })),
+    );
+    expect((await act(input)).body.data.record).toEqual(record);
+    expect(await db.mianjingFocusRecord.count()).toBe(1);
+  });
+
   it('Mac 授权只兑换一次，仅可控制计时，撤销后立即失效', async () => {
     const verifier = randomBytes(32).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');

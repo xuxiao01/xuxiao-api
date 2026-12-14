@@ -22,6 +22,7 @@ export const sessionAction = z.discriminatedUnion('action', [
     ...change,
     roundId: idSchema,
     elapsedMs: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER),
+    additionalTaskIds: z.array(idSchema).min(1).max(999).optional(),
     shares: z.array(z.number().int().min(0).max(100)).min(2).max(1_000).optional(),
   }).strict(),
 ]);
