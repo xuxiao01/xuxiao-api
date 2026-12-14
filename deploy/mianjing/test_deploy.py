@@ -14,6 +14,10 @@ class ClassifierTests(unittest.TestCase):
         migration = 'prisma/migrations/20261207010000_add_account_focus/migration.sql'
         self.assertEqual(classify('feat(mianjing): 接入多任务分配', ['prisma/schema.prisma', migration]), 'mianjing')
 
+    def test_multi_parent_focus_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261214000000_multi_parent_focus/migration.sql'
+        self.assertEqual(classify('feat(mianjing): 支持跨父任务计时', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_shared_unchanged(self):
         self.assertEqual(classify('feat(crush-date): 更新', ['src/modules/crush-date/a.ts']), 'shared')
 
@@ -104,7 +108,7 @@ class ReadinessTests(unittest.TestCase):
         sha = 'a' * 40
         health = {
             'status': 'ready', 'apiVersion': 1, 'commit': sha,
-            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1'],
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1'],
         }
         guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
         responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]

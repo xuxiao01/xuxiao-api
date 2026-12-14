@@ -272,8 +272,8 @@ async function requireIdleTask(tx: Prisma.TransactionClient, userId: number, id:
     where: { userId }, select: { roundId: true, taskSnapshot: true },
   });
   if (!state?.roundId) return;
-  const snapshot = state.taskSnapshot as { items: { id: string }[]; parentTask?: { id: string } };
-  if (snapshot.parentTask?.id === id || snapshot.items.some((task) => task.id === id))
+  const snapshot = state.taskSnapshot as { items: { id: string; parentTask?: { id: string } }[]; parentTask?: { id: string } };
+  if (snapshot.parentTask?.id === id || snapshot.items.some((task) => task.id === id || task.parentTask?.id === id))
     throw new AppError(409, '本轮专注结束后再修改该任务');
 }
 

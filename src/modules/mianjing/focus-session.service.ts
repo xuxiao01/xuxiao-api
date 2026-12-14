@@ -8,7 +8,8 @@ import type { SessionAction } from './focus-session.schema';
 const minuteMs = 60_000;
 const statsTimeZone = 'Asia/Shanghai';
 type Task = { id: string; title: string };
-type Snapshot = { items: Task[]; parentTask?: Task };
+type Item = Task & { parentTask?: Task };
+type Snapshot = { items: Item[]; parentTask?: Task };
 type State = MianjingFocusSession;
 type Phase = 'idle' | 'running' | 'paused' | 'review';
 type Reader = Pick<Prisma.TransactionClient, 'mianjingFocusTask'>;
@@ -18,6 +19,7 @@ const idleRound = {
 function empty(userId: number): State {
   return {
     ...idleRound, userId, revision: 0, mode: 'count-up', minutes: 25,
+    selectionMode: 'single', selectedParentIds: [], multiExcludedSubtaskIds: [],
     selectedTaskId: null, excludedSubtaskIds: [], taskSnapshot: null,
   };
 }
@@ -38,7 +40,44 @@ function endDueAt(session: State) {
   return new Date(+session.runningSince + session.minutes * minuteMs - Number(session.elapsedMs));
 }
 
+function multiLabel(count: number, items: number) {
+  return `多任务 · ${count} 组 · ${items} 项`;
+}
+
+async function multiSelection(db: Reader, state: State) {
+  const { userId, selectedParentIds: ids, multiExcludedSubtaskIds } = state;
+  const roots = await db.mianjingFocusTask.findMany({
+    where: { id: { in: ids }, userId, parentId: null, completedAt: null },
+    select: {
+      id: true, title: true,
+      children: {
+        where: { userId, completedAt: null },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, title: true },
+      },
+    },
+  });
+  const byId = new Map(roots.map((root) => [root.id, root]));
+  const excluded = new Set(multiExcludedSubtaskIds);
+  const items: Item[] = [];
+  let valid = ids.length >= 2 && ids.length === byId.size;
+  for (const id of ids) {
+    const root = byId.get(id);
+    if (!root) continue;
+    const { children, ...parentTask } = root;
+    const selected = children.length ? children.filter((child) => !excluded.has(child.id)) : [parentTask];
+    if (!selected.length) valid = false;
+    for (const task of selected) items.push({ ...task, parentTask });
+  }
+  const canStart = valid && items.length <= 1000;
+  return {
+    label: canStart ? multiLabel(ids.length, items.length) : '请在网页完善多任务选择',
+    snapshot: { items } as Snapshot, canStart,
+  };
+}
+
 async function taskSelection(db: Reader, session: State) {
+  if (session.selectionMode === 'multi') return multiSelection(db, session);
   const emptySnapshot: Snapshot = { items: [] };
   if (!session.selectedTaskId) return { label: '自由专注', snapshot: emptySnapshot, canStart: true };
   const task = await db.mianjingFocusTask.findFirst({
@@ -62,7 +101,7 @@ async function taskSelection(db: Reader, session: State) {
   return { label, snapshot, canStart: snapshot.items.length > 0 };
 }
 
-function roundTasks({ items, parentTask }: Snapshot): { task?: Task; tasks?: Task[]; parentTask?: Task } {
+function roundTasks({ items, parentTask }: Snapshot): { task?: Item; tasks?: Item[]; parentTask?: Task } {
   return {
     ...(items.length > 1 ? { tasks: items } : items.length ? { task: items[0] } : {}),
     ...(parentTask && { parentTask }),
@@ -73,21 +112,27 @@ async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: str
   const snapshot = state.taskSnapshot as Snapshot;
   if (!ids) return snapshot;
   const { items, parentTask } = snapshot;
-  if (!parentTask || !items.length || items.length + ids.length > 1_000)
+  const parents = new Map<string, Task>();
+  if (parentTask) parents.set(parentTask.id, parentTask);
+  for (const item of items) {
+    if (item.parentTask) parents.set(item.parentTask.id, item.parentTask);
+  }
+  if (!parents.size || !items.length || items.length + ids.length > 1_000)
     throw new AppError(400, '本轮不能补选这些子任务');
   const allIds = [...items.map(({ id }) => id), ...ids];
   if (new Set(allIds).size !== allIds.length) throw new AppError(400, '子任务不能重复');
 
   const children = await tx.mianjingFocusTask.findMany({
-    where: { id: { in: ids }, userId: state.userId, parentId: parentTask.id, completedAt: null },
-    select: { id: true, title: true },
+    where: { id: { in: ids }, userId: state.userId, parentId: { in: [...parents.keys()] }, completedAt: null },
+    select: { id: true, title: true, parentId: true },
   });
   const byId = new Map(children.map((child) => [child.id, child]));
   // Keep the frozen order and append in request order, independent of database ordering.
   const added = ids.map((id) => {
     const task = byId.get(id);
     if (!task) throw new AppError(409, '补选的子任务已不可用，请撤销后重新选择');
-    return task;
+    const { parentId, ...child } = task;
+    return parentTask ? child : { ...child, parentTask: parents.get(parentId!)! };
   });
   return { parentTask, items: [...items, ...added] };
 }
@@ -127,10 +172,14 @@ async function view(db: Reader, session: State, now: Date) {
     phase: currentPhase,
     mode: session.mode,
     minutes: session.minutes,
+    selectionMode: session.selectionMode,
+    selectedParentIds: session.selectedParentIds,
+    multiExcludedSubtaskIds: session.multiExcludedSubtaskIds,
     selectedTaskId: session.selectedTaskId,
     excludedSubtaskIds: session.excludedSubtaskIds,
-    taskLabel: selection?.label ?? snapshot?.parentTask?.title ??
-      snapshot?.items[0]?.title ?? '自由专注',
+    taskLabel: selection?.label ?? (snapshot?.items[0]?.parentTask
+      ? multiLabel(session.selectedParentIds.length, snapshot.items.length)
+      : snapshot?.parentTask?.title ?? snapshot?.items[0]?.title ?? '自由专注'),
     canStart: selection?.canStart ?? false,
     editableDuration: pending !== null && (session.mode === 'count-up' || pending.status === 'ended-early'),
     round: currentPhase === 'running' || currentPhase === 'paused' ? {
@@ -231,6 +280,21 @@ export async function applyFocusAction(
     switch (input.action) {
       case 'configure': {
         const { mode, minutes, selectedTaskId, excludedSubtaskIds } = input;
+        const { selectedParentIds, multiExcludedSubtaskIds } = input;
+        const selectionMode = input.selectionMode ?? (selectedTaskId !== undefined ? 'single' : state.selectionMode);
+        const parents = selectedParentIds ?? state.selectedParentIds;
+        let excluded: string[] | undefined;
+        if (selectedParentIds || multiExcludedSubtaskIds) {
+          const count = await tx.mianjingFocusTask.count({
+            where: { userId, id: { in: parents }, parentId: null, completedAt: null },
+          });
+          if (count !== parents.length) throw new AppError(409, '父任务重复或不可用，请重新选择');
+          const ids = multiExcludedSubtaskIds ?? state.multiExcludedSubtaskIds;
+          const children = ids.length ? await tx.mianjingFocusTask.findMany({
+            where: { userId, parentId: { in: parents }, id: { in: ids } }, select: { id: true },
+          }) : [];
+          excluded = children.map((child) => child.id);
+        }
         const id = selectedTaskId === undefined ? state.selectedTaskId : selectedTaskId;
         if (selectedTaskId && !await tx.mianjingFocusTask.findFirst({
           where: { id: selectedTaskId, userId, parentId: null, completedAt: null }, select: { id: true },
@@ -240,6 +304,7 @@ export async function applyFocusAction(
           where: { id: { in: requested }, parentId: id, userId }, select: { id: true },
         }) : [];
         state = await persist(tx, state, {
+          selectionMode, selectedParentIds, multiExcludedSubtaskIds: excluded,
           mode, minutes, selectedTaskId: id, excludedSubtaskIds: exclusions.map(({ id }) => id),
         });
         break;
@@ -270,7 +335,17 @@ export async function applyFocusAction(
       case 'save': {
         requirePhase(currentPhase === 'review');
         const candidate = pendingRecord(state, await reviewTasks(tx, state, input.additionalTaskIds));
-        if (candidate.allocations) {
+        if (state.selectionMode === 'multi') {
+          const rows = candidate.allocations;
+          const shares = new Map(input.taskShares?.map(({ id, percent }) => [id, percent]));
+          if (input.shares || !rows || !input.taskShares || shares.size !== input.taskShares.length ||
+              shares.size !== rows.length || rows.some(({ id }) => !shares.has(id)) ||
+              input.taskShares.reduce((sum, task) => sum + task.percent, 0) !== 100)
+            throw new AppError(400, '请为本轮每个任务分配比例，合计必须为 100%');
+          for (const row of rows) row.percent = shares.get(row.id)!;
+        } else if (input.taskShares) {
+          throw new AppError(400, '单任务模式不支持跨组分配');
+        } else if (candidate.allocations) {
           const shares = input.shares;
           if (!shares || shares.length !== candidate.allocations.length ||
             shares.reduce((sum, share) => sum + share, 0) !== 100) {

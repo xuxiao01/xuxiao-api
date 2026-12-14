@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1","focus-multi-parent-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -217,7 +217,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 父任务的子任务全部完成后，再手动完成父任务。恢复已完成父任务后可恢复或添加子任务。对违反这些要求的操作返回 409。历史父任务归属按快照计算。历史混合记录的 `parentTask.elapsedMs` 为本父任务获分的用时，省略时计入整轮用时。该字段只在读取时返回。
 
-前端发布要求 `personal-data-v1`、`focus-allocations-v1` 、`focus-subtasks-v1` 和 `focus-account-v1` 均就绪。
+前端发布要求 `personal-data-v1`、`focus-allocations-v1` 、`focus-subtasks-v1`、`focus-account-v1` 和 `focus-multi-parent-v1` 均就绪。
 
 
 ### 账号计时与 Mac
@@ -233,9 +233,17 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 设备凭据可读取计时状态，并提交开始、暂停和继续。结束、确认和放弃由网页完成。首次使用账号计时后，旧版保存接口仍可重试已存在的记录。新记录通过账号计时写入。
 
-结算时可在 `POST /focus-session/actions` 的 `save` 动作中传入可选的 `additionalTaskIds`。只允许补选当前账号同一父任务下未完成的子任务，不能与计时快照或本次补选中的其他 ID 重复。任务总数上限为 1000。省略该字段时沿用原有保存方式，下一轮勾选状态不受影响。
+结算时可在 `POST /focus-session/actions` 的 `save` 动作中传入可选的 `additionalTaskIds`。只允许补选当前账号本轮已选父任务下未完成的子任务，不能与计时快照或本次补选中的其他 ID 重复。任务总数上限为 1000。省略该字段时沿用原有保存方式，下一轮勾选状态不受影响。
 
-例如，原快照中只有一项时，可将 60 秒按 70% 和 30% 分给原任务和补选任务。
+多任务模式通过 `configure` 设置 `selectionMode: "multi"`、`selectedParentIds` 和 `multiExcludedSubtaskIds`。切回 `single` 保留多任务配置。要求至少两个未完成的一级任务，每组至少选一个未完成子任务，无可用子任务时直接计入父任务。开始后每项携带 `parentTask` 快照，直接计时项与父任务 ID 相同。返回的 `taskLabel` 和 `canStart` 可供 Mac 使用。
+
+```json
+{"action":"configure","revision":0,"selectionMode":"multi","selectedParentIds":["016bd9ea-5486-44bc-b8d0-f5ebfe627329","879eba40-349f-4245-a111-a253aecbb064"],"multiExcludedSubtaskIds":[]}
+```
+
+多任务保存时用 `taskShares` 替代 `shares`，如 `[{"id":"016bd9ea-5486-44bc-b8d0-f5ebfe627329","percent":70},{"id":"879eba40-349f-4245-a111-a253aecbb064","percent":30}]`。每个参与项（含补选）恰好出现一次，整数百分比合计 100，顺序不限。响应中 `record.allocations` 每项保留 `parentTask`，只产生一条专注记录。
+
+单任务模式下，原快照中只有一项时，可将 60 秒按 70% 和 30% 分给原任务和补选任务。
 
 ```json
 {"action":"save","roundId":"016bd9ea-5486-44bc-b8d0-f5ebfe627329","revision":3,"elapsedMs":60000,"additionalTaskIds":["879eba40-349f-4245-a111-a253aecbb064"],"shares":[70,30]}

@@ -9,6 +9,9 @@ export const sessionAction = z.discriminatedUnion('action', [
     ...change,
     mode: z.enum(['count-up', 'countdown']).optional(),
     minutes: z.number().int().min(1).max(1_000_000).optional(),
+    selectionMode: z.enum(['single', 'multi']).optional(),
+    selectedParentIds: z.array(idSchema).max(1000).optional(),
+    multiExcludedSubtaskIds: z.array(idSchema).max(1000).optional(),
     selectedTaskId: idSchema.nullable().optional(),
     excludedSubtaskIds: z.array(idSchema).max(1_000).optional(),
   }).strict(),
@@ -23,6 +26,9 @@ export const sessionAction = z.discriminatedUnion('action', [
     roundId: idSchema,
     elapsedMs: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER),
     additionalTaskIds: z.array(idSchema).min(1).max(999).optional(),
+    taskShares: z.array(z.object({
+      id: idSchema, percent: z.number().int().min(0).max(100),
+    }).strict()).min(2).max(1000).optional(),
     shares: z.array(z.number().int().min(0).max(100)).min(2).max(1_000).optional(),
   }).strict(),
 ]);

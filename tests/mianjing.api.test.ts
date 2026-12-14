@@ -106,6 +106,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await control.query(readFileSync(
       resolve('prisma/migrations/20261207010000_add_account_focus/migration.sql'), 'utf8',
     ));
+    await control.query(readFileSync(
+      resolve('prisma/migrations/20261214000000_multi_parent_focus/migration.sql'), 'utf8',
+    ));
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -576,6 +579,56 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(records[0]).toMatchObject({ id: roundId, elapsedMs: 6000 });
   });
 
+  it('跨组专注校验归属、锁定父任务、按 ID 补选并只保存一条记录', async () => {
+    const add = (title: string, parentId?: string, userId = 2) =>
+      db.mianjingFocusTask.create({ data: { userId, title, parentId } });
+    const a = await add('项目');
+    const b = await add('简历');
+    const direct = await add('阅读');
+    const x = await add('修改', a.id);
+    const y = await add('修改', b.id);
+    const extra = await add('补选', a.id);
+    const other = await add('其他', (await add('另一组')).id);
+    const foreign = await add('其他人', undefined, 1);
+    const act = (input: object) => request('POST', '/focus-session/actions', input);
+    const config = { action: 'configure', revision: 0, selectionMode: 'multi',
+      selectedParentIds: [a.id, b.id, direct.id], multiExcludedSubtaskIds: [extra.id] };
+    for (const invalid of [a.id, foreign.id, y.id]) {
+      expect((await act({ ...config, selectedParentIds: [a.id, invalid] })).status).toBe(409);
+    }
+    const empty = (await act({ ...config, multiExcludedSubtaskIds: [extra.id, x.id] })).body.data.session;
+    expect(empty.canStart).toBe(false);
+    expect((await act({ action: 'start', revision: empty.revision })).status).toBe(409);
+    const ready = (await act({ ...config, revision: empty.revision })).body.data.session;
+    expect(ready.canStart).toBe(true);
+    const start = (await act({ action: 'start', revision: ready.revision })).body.data.session;
+    expect(start.round.tasks).toMatchObject([
+      { id: x.id, parentTask: { id: a.id } },
+      { id: y.id, parentTask: { id: b.id } },
+      { id: direct.id, parentTask: { id: direct.id } },
+    ]);
+    expect((await request('PATCH', '/focus-tasks/' + b.id, { title: '改名' })).status).toBe(409);
+    const roundId = start.round.id;
+    await db.mianjingFocusSession.update({
+      where: { userId: 2 }, data: { runningSince: new Date(start.serverNow - 5000) },
+    });
+    const review = (await act({ action: 'finish', revision: start.revision, roundId })).body.data.session;
+    const taskShares = [y.id, extra.id, direct.id, x.id].map((id, i) => ({ id, percent: (i + 1) * 10 }));
+    const input = { action: 'save', roundId, revision: review.revision, elapsedMs: 3600000,
+      additionalTaskIds: [extra.id], taskShares };
+    expect((await act({ ...input, additionalTaskIds: [other.id] })).status).toBe(409);
+    expect((await act({ ...input, taskShares: taskShares.slice(1) })).status).toBe(400);
+    expect((await act({ ...input, taskShares: taskShares.map(t => ({ ...t, id: y.id })) })).status).toBe(400);
+    const saved = (await act(input)).body.data;
+    expect(saved.record.allocations).toMatchObject([
+      { id: x.id, percent: 40 }, { id: y.id, percent: 10 }, { id: direct.id, percent: 30 },
+      { id: extra.id, percent: 20, parentTask: { id: a.id } },
+    ]);
+    expect(saved.session.multiExcludedSubtaskIds).toEqual([extra.id]);
+    expect((await act(input)).status).toBe(200);
+    expect((await request('GET', '/focus-records')).body.data).toHaveLength(1);
+  });
+
   it.each([1, 2])('原有 %i 项时可按补选顺序保存，校验归属且不改变下轮选择', async (count) => {
     const act = (body: object) => request('POST', '/focus-session/actions', body);
     const add = async (title: string, parentId?: string, userId = 2) =>
@@ -677,7 +730,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -711,6 +764,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'focus-allocations-v1',
       'focus-subtasks-v1',
       'focus-account-v1',
+      'focus-multi-parent-v1',
     ]);
   });
 

@@ -356,6 +356,9 @@ model MianjingFocusSession {
   revision           Int       @default(0)
   mode               String    @default("count-up")
   minutes            Int       @default(25)
+  selectionMode      String    @default("single") @map("selection_mode")
+  selectedParentIds  String[]  @default([]) @map("selected_parent_ids") @db.Uuid
+  multiExcludedSubtaskIds String[] @default([]) @map("multi_excluded_subtask_ids") @db.Uuid
   selectedTaskId     String?   @map("selected_task_id") @db.Uuid
   excludedSubtaskIds String[]  @default([]) @map("excluded_subtask_ids") @db.Uuid
   roundId            String?   @map("round_id") @db.Uuid
