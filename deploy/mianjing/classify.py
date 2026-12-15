@@ -11,7 +11,8 @@ PREFIXES = ('src/modules/mianjing/', 'doc/mianjing/', 'deploy/mianjing/',
             'prisma/migrations/20261206010000_add_focus_allocations/',
             'prisma/migrations/20261207000000_add_focus_subtasks/',
             'prisma/migrations/20261207010000_add_account_focus/',
-            'prisma/migrations/20261214000000_multi_parent_focus/')
+            'prisma/migrations/20261214000000_multi_parent_focus/',
+            'prisma/migrations/20261215000000_add_mianjing_memos/')
 
 
 def classify(message, paths):

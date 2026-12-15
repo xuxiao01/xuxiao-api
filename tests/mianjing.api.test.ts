@@ -109,6 +109,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await control.query(readFileSync(
       resolve('prisma/migrations/20261214000000_multi_parent_focus/migration.sql'), 'utf8',
     ));
+    await control.query(readFileSync(
+      resolve('prisma/migrations/20261215000000_add_mianjing_memos/migration.sql'), 'utf8',
+    ));
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -155,7 +158,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (createdTables) {
       await control.query('ROLLBACK');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -173,6 +176,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
   });
 
   beforeEach(async () => {
+    await db.mianjingMemo.deleteMany();
     await db.mianjingFocusDevice.deleteMany();
     await db.mianjingFocusSession.deleteMany();
     await db.mianjingFocusRecord.deleteMany();
@@ -182,6 +186,202 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await db.mianjingOccurrence.deleteMany();
     await db.mianjingQuestion.deleteMany();
     await db.mianjingCompany.deleteMany();
+  });
+
+  describe('备忘录', () => {
+    const content = {
+      title: '今天',
+      color: '#FFF1A8',
+      mode: 'list',
+      lines: [{ text: '喝水', done: false }],
+    };
+    const add = async (title: string) => {
+      const response = await request('POST', '/memos', { content: { ...content, title } });
+      expect(response.status).toBe(201);
+      return response.body.data;
+    };
+    const read = async (path: string) => {
+      const response = await request('GET', '/memos' + path);
+      expect(response.status).toBe(200);
+      return response.body.data;
+    };
+    const version = (memo: { updatedAt: string }) => ({ updatedAt: memo.updatedAt });
+    const manual = async () => (await read('?sort=manual&pageSize=100')).items;
+    const titles = (items: { content: { title: string } }[]) => items.map((m) => m.content.title);
+
+    it('私有列表不允许缓存，非法参数和空内容拒绝写入', async () => {
+      const response = await fetch(origin + '/api/mianjing/memos', {
+        headers: { Authorization: 'Bearer ' + adminToken },
+      });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await response.json();
+      expect((await request('GET', '/memos?archived=1')).status).toBe(400);
+      expect((await request('GET', '/memos?pageSize=101')).status).toBe(400);
+      expect((await request('POST', '/memos', { content: { ...content, lines: [] } })).status).toBe(400);
+      expect((await read('')).total).toBe(0);
+    });
+
+    it('账号初始为空，身份和所有权校验覆盖所有路径', async () => {
+      const foreign = await db.mianjingMemo.create({ data: { userId: 1, content, position: 0 } });
+      expect(await read('')).toEqual({ items: [], total: 0, page: 1, pageSize: 12 });
+      for (const token of [guestToken, visitorToken, null]) {
+        for (const method of ['GET', 'POST']) {
+          const res = await request(method, '/memos', method === 'POST' ? { content } : undefined, token);
+          expect(res.status).toBe(token ? 403 : 401);
+        }
+      }
+      expect((await request('POST', '/memos', { content, userId: 1 })).status).toBe(400);
+      const stamp = { updatedAt: foreign.updatedAt.toISOString() };
+      const paths: [string, string, unknown][] = [
+        ['GET', '', undefined], ['PATCH', '', { content, ...stamp }],
+        ['PATCH', '/position', { position: 0, ...stamp }], ['POST', '/archive', stamp],
+        ['POST', '/restore', { placement: 'first', ...stamp }], ['DELETE', '', stamp],
+      ];
+      for (const [method, suffix, body] of paths) {
+        expect((await request(method, '/memos/' + foreign.id + suffix, body)).status).toBe(404);
+      }
+      await add('仅自己可见');
+      expect(await db.mianjingMemo.findUnique({ where: { id: foreign.id } })).toEqual(foreign);
+    });
+
+    it('编辑、改色、勾选保持位置和创建时间，过期写入及直接删除返回冲突', async () => {
+      const note = await add('今天');
+      const path = '/memos/' + note.id;
+      expect(note).toMatchObject({ position: 0, content, archivedAt: null });
+      expect(note).not.toHaveProperty('userId');
+      expect(await read('/' + note.id)).toEqual(note);
+      expect((await request('DELETE', path, version(note))).status).toBe(409);
+      const changed = { ...content, title: '', color: '#CCF0D4', lines: [{ text: '喝水', done: true }] };
+      const res = await request('PATCH', path, { content: changed, ...version(note) });
+      expect(res.status).toBe(200);
+      const saved = res.body.data;
+      expect(saved).toMatchObject({ content: changed, position: 0, createdAt: note.createdAt });
+      expect(Date.parse(saved.updatedAt)).toBeGreaterThan(Date.parse(note.updatedAt));
+      expect((await request('PATCH', path, { content, ...version(note) })).status).toBe(409);
+      expect((await request('POST', path + '/archive', version(note))).status).toBe(409);
+      expect((await request('PATCH', path + '/position', { position: 1, ...version(saved) })).status).toBe(400);
+      expect(await read('/' + note.id)).toEqual(saved);
+    });
+
+    it.each([0, 1, 6, 7, 12, 13, 25])('新旧排序稳定，%i 张在手机和桌面正确分页', async (count) => {
+      const data = Array.from({ length: count }, (_, position) => ({
+        content: { ...content, title: String(position) },
+        userId: 2, position, createdAt: new Date(1700000000000 + position),
+      }));
+      if (count) await db.mianjingMemo.createMany({ data });
+      const expected = data.map((note) => note.content.title);
+      expect(titles(await manual())).toEqual(expected);
+      for (const pageSize of [6, 12]) {
+        const names: string[] = [];
+        for (let page = 1; page <= Math.ceil(count / pageSize) + 1; page++) {
+          const result = await read('?page=' + page + '&pageSize=' + pageSize);
+          expect(result).toMatchObject({ page, pageSize, total: count });
+          expect(result.items).toHaveLength(Math.max(0, Math.min(pageSize, count - (page - 1) * pageSize)));
+          names.push(...titles(result.items));
+        }
+        expect(names).toEqual([...expected].reverse());
+      }
+    });
+
+    it('只检索标题和实际内容，包含折叠清单，按字面匹配特殊字符并按状态隔离', async () => {
+      await add('项目 Tea');
+      const lines = ['一', '二', '三', '四', "TEA 100%_O'Brien"].map((text) => ({ text, done: true }));
+      const hidden = await request('POST', '/memos', { content: { ...content, lines } });
+      expect(hidden.status).toBe(201);
+      await request('POST', '/memos', { content: {
+        ...content, mode: 'text', lines: [{ text: '正文 tea', done: false }],
+      } });
+      const search = (keyword: string, params = '') => read('?keyword=' + encodeURIComponent(keyword) + params);
+      expect((await search(' tea ', '&pageSize=2&page=2')).items).toHaveLength(1);
+      expect((await search('项目')).total).toBe(1);
+      expect((await search('正文')).total).toBe(1);
+      for (const word of ['lines', 'true', 'FFF1A8', "' OR 1=1 --"]) {
+        expect((await search(word)).total).toBe(0);
+      }
+      expect((await search("%_O'")).total).toBe(1);
+      const note = await read('/' + hidden.body.data.id);
+      await request('POST', '/memos/' + note.id + '/archive', version(note));
+      expect((await search('tea')).total).toBe(2);
+      expect((await search('tea', '&archived=true')).total).toBe(1);
+    });
+
+    it('跨页移动只影响目标区间，撕下后保留原位，支持原位撤销和首位贴回', async () => {
+      await db.mianjingMemo.createMany({ data: Array.from({ length: 14 }, (_, position) => ({
+        content: { ...content, title: String(position) }, userId: 2, position,
+        createdAt: new Date(1700000000000 - position),
+      })) });
+      const before = await manual();
+      const note = before[12];
+      const path = '/memos/' + note.id;
+      const moved = await request('PATCH', path + '/position', { position: 10, ...version(note) });
+      expect(moved.status).toBe(200);
+      const after = await manual();
+      expect(titles(after.slice(9))).toEqual(['9', '12', '10', '11', '13']);
+      expect(after[9]).toEqual(before[9]);
+      expect(Date.parse(after[11].updatedAt)).toBeGreaterThan(Date.parse(before[10].updatedAt));
+      expect((await request('POST', '/memos/' + before[10].id + '/archive', version(before[10]))).status).toBe(409);
+      expect(after[13]).toEqual(before[13]);
+      expect((await read('?page=2')).items[0].id).toBe(note.id);
+      const archived = (await request('POST', path + '/archive', version(moved.body.data))).body.data;
+      expect(archived.archivedAt).toBeTruthy();
+      expect((await read('?archived=true')).items).toEqual([archived]);
+      expect((await request('PATCH', path, { content, ...version(archived) })).status).toBe(409);
+      expect((await request('POST', path + '/restore', { ...version(note), placement: 'first' })).status).toBe(409);
+      const undo = await request('POST', path + '/restore', { ...version(archived), placement: 'original' });
+      expect(undo.body.data).toMatchObject({ position: 10, archivedAt: null });
+      expect(titles(await manual())).toEqual(titles(after));
+      const end = await request('PATCH', path + '/position', { position: 13, ...version(undo.body.data) });
+      expect(end.body.data.position).toBe(13);
+      const torn = (await request('POST', path + '/archive', version(end.body.data))).body.data;
+      const restored = await request('POST', path + '/restore', { ...version(torn), placement: 'first' });
+      expect(restored.body.data.position).toBe(0);
+      expect((await manual())[0].id).toBe(note.id);
+      expect((await read('?archived=true')).total).toBe(0);
+    });
+
+    it('撕下按时间倒序，恢复位置越界时放到末尾，永久删除校验版本', async () => {
+      await add('旧');
+      await add('新');
+      const [a, b] = await manual();
+      const archive = async (note: typeof a) => (await request('POST', '/memos/' + note.id + '/archive', version(note))).body.data;
+      const old = await archive(b);
+      // Fix the earlier timestamp so the order test does not depend on clock resolution.
+      await db.mianjingMemo.update({ where: { id: b.id }, data: { archivedAt: new Date(1) } });
+      const recent = await archive(a);
+      expect(titles((await read('?archived=true')).items)).toEqual(['新', '旧']);
+      const res = await request('POST', '/memos/' + b.id + '/restore', { placement: 'original', ...version(old) });
+      expect(res.body.data.position).toBe(0);
+      expect((await request('DELETE', '/memos/' + a.id, version(a))).status).toBe(409);
+      expect((await request('DELETE', '/memos/' + a.id, version(recent))).status).toBe(200);
+      expect((await request('GET', '/memos/' + a.id)).status).toBe(404);
+    });
+
+    it('并发创建位置连续，并发改写与排序只有一份旧版本能保存', async () => {
+      await Promise.all(['a', 'b', 'c', 'd'].map(add));
+      const rows = await manual();
+      expect(rows.map((r: { position: number }) => r.position)).toEqual([0, 1, 2, 3]);
+      const path = '/memos/' + rows[0].id;
+      const edits = await Promise.all(['甲', '乙'].map((title) => request('PATCH', path, {
+        content: { ...content, title }, ...version(rows[0]),
+      })));
+      expect(edits.map((r) => r.status).sort()).toEqual([200, 409]);
+      const current = await read('/' + rows[0].id);
+      const moves = await Promise.all([1, 3].map((position) => request('PATCH', path + '/position', {
+        position, ...version(current),
+      })));
+      expect(moves.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect((await manual()).map((r: { position: number }) => r.position)).toEqual([0, 1, 2, 3]);
+    });
+
+    it('缺少备忘录迁移时健康检查返回 503', async () => {
+      await control.query('ALTER TABLE mianjing_memos RENAME TO mianjing_memos_hidden');
+      try {
+        expect((await request('GET', '/health', undefined, null)).status).toBe(503);
+      } finally {
+        await control.query('ALTER TABLE mianjing_memos_hidden RENAME TO mianjing_memos');
+      }
+      expect((await request('GET', '/health', undefined, null)).body.data.capabilities).toContain('memos-v1');
+    });
   });
 
   it('个人数据默认空，管理员和游客身份隔离，跨账号引用返回 404', async () => {
@@ -730,7 +930,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -765,6 +965,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'focus-subtasks-v1',
       'focus-account-v1',
       'focus-multi-parent-v1',
+      'memos-v1',
     ]);
   });
 
@@ -826,6 +1027,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'mianjing_focus_records',
       'mianjing_focus_sessions',
       'mianjing_focus_tasks',
+      'mianjing_memos',
       'mianjing_notebook_problems',
       'mianjing_notebook_types',
       'mianjing_notebooks',

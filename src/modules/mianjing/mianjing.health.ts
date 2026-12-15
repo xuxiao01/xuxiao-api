@@ -25,12 +25,14 @@ export async function health(_req: Request, res: Response) {
     await prisma.$queryRaw`SELECT sessions.round_id, sessions.selection_mode,
       sessions.selected_parent_ids, sessions.multi_excluded_subtask_ids, devices.secret_hash
       FROM mianjing_focus_sessions AS sessions, mianjing_focus_devices AS devices LIMIT 0`;
+    await prisma.$queryRaw`SELECT id, user_id, content, position, created_at, updated_at, archived_at
+      FROM mianjing_memos LIMIT 0`;
     res.json(
       success({
         status: 'ready',
         apiVersion: 1,
         commit,
-        capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1'],
+        capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1'],
       }),
     );
   } catch {

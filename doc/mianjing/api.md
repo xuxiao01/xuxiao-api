@@ -6,7 +6,7 @@
 
 游客通过公开 `POST /api/mianjing/auth/guest` 获取 `{token,expiresIn:3600}`。不创建账号或会话表。JWT 使用独立 `MIANJING_GUEST_JWT_SECRET`、HS256、audience/issuer=mianjing、purpose=mianjing、role=guest，一小时过期。密钥至少 32 字符且不得与既有 JWT_SECRET 相同；未就绪返回 503。游客只读，所有写接口 403，游客 Token 无法通过其他产品的 JWT 校验。
 
-响应沿用 `{ success: true, data }` 与 `{ success: false, message }`。JSON 字段为 camelCase，时间为 UTC ISO 字符串。新建返回 201，读取、编辑与删除返回 200；400 参数错误，401 未登录或账号失效，403 无写权限，404 资源不存在，409 次数超出安全范围，413 超过 2 MiB。没有版本号、expectedVersion、expectedRevision。
+响应沿用 `{ success: true, data }` 与 `{ success: false, message }`。JSON 字段为 camelCase，时间为 UTC ISO 字符串。新建返回 201，读取、编辑与删除返回 200；400 参数错误，401 未登录或账号失效，403 无写权限，404 资源不存在，409 业务状态或版本冲突，413 超过 2 MiB。备忘录使用 updatedAt 校验版本。
 
 ## 表与字段
 
@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1","focus-multi-parent-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配和子任务迁移字段。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1","focus-multi-parent-v1","memos-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配、子任务和备忘录迁移字段。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -250,3 +250,79 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 ```
 
 成功后返回 `data.session` 和 `data.record`，其中 `record.allocations` 按原快照顺序再加补选顺序排列，包含服务端确认的任务 ID、名称和百分比。比例数目或总和错误返回 400，补选任务已失效返回 409，保留待确认轮次。
+
+## X² 备忘录
+
+联调前先检查 `GET /api/mianjing/health` 返回的 `capabilities` 包含 `memos-v1`。下表路径相对于 `/api/mianjing`，使用现有管理员 Bearer Token。由后端确定账号，禁止传入 `userId`。云端初始列表为空，不导入浏览器历史数据。游客继续使用本地便签。
+
+### 接口与请求体
+
+| 方法与路径 | 参数或 JSON 请求体 | 成功响应中的 data |
+|---|---|---|
+| GET /memos | 见下方查询参数 | `{items, total, page, pageSize}` |
+| GET /memos/:id | UUID，包括已撕下的便签 | 便签 |
+| POST /memos | `{content}` | 新便签，HTTP 201，手动位置为 0 |
+| PATCH /memos/:id | `{updatedAt, content}`，提交完整内容，支持改色、编辑和勾选 | 更新后的便签 |
+| PATCH /memos/:id/position | `{updatedAt, position}` | 移动后的便签 |
+| POST /memos/:id/archive | `{updatedAt}` | 已撕下的便签，保留原位置 |
+| POST /memos/:id/restore | `{updatedAt, placement}` | 贴回后的便签 |
+| DELETE /memos/:id | JSON 请求体 `{updatedAt}`，仅允许永久删除已撕下的便签 | `null` |
+
+### 新建与返回示例
+
+请求 `POST /api/mianjing/memos`，使用 `Content-Type: application/json`。
+
+```json
+{
+  "content": {
+    "title": "个人项目",
+    "mode": "list",
+    "color": "#FFF1A8",
+    "lines": [
+      { "text": "完成接口", "done": true },
+      { "text": "联调前端", "done": false }
+    ]
+  }
+}
+```
+
+成功返回的单张便签与列表中的每个元素使用同一结构。
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "79ff65da-1094-4d39-b814-e35092d13b41",
+    "content": {
+      "title": "个人项目",
+      "mode": "list",
+      "color": "#FFF1A8",
+      "lines": [
+        { "text": "完成接口", "done": true },
+        { "text": "联调前端", "done": false }
+      ]
+    },
+    "position": 0,
+    "createdAt": "2026-12-15T08:15:00.000Z",
+    "updatedAt": "2026-12-15T08:15:00.000Z",
+    "archivedAt": null
+  }
+}
+```
+
+四个内容字段均必传。无标题时传空字符串，标题会去除首尾空白。选择子任务只复制名称。模式为 `text` 或 `list`，文字便签也用 `lines`，每行传字符串 `text` 和布尔值 `done`，至少一行含非空白内容。可选颜色为 `#FFF1A8`、`#FFD6DF`、`#CDE7FF`、`#CCF0D4`、`#E4D9FF`、`#FFD9B3`。
+
+### 分页、排序与撤销
+
+- `GET /api/mianjing/memos?page=1&pageSize=12&sort=newest&archived=false&keyword=项目`。页码从 1 开始，默认每页 12 张，手机传 6，最大 100。默认关键词为空。超出末页返回空数组和真实总数，前端可据此回到最后一页。
+- `keyword` 最多 1000 字符，去除首尾空白，按字面匹配标题与全部行文本，忽略英文大小写。只统计当前账号、状态及关键词匹配的便签。
+- 默认 `sort=newest` 按创建时间倒序，编辑不改变创建时间。`sort=manual` 按全局位置升序。传 `archived=true` 时只返回已撕下便签，固定按撕下时间倒序。排序值相同按 ID 升序。
+- 移动时传未撕下列表的全局目标下标，从 0 开始。在手动排序且无搜索条件时可用 `(page - 1) * pageSize + 页内下标`。跨页移动也使用同一接口。
+- 撕下后取响应中的新 `updatedAt`。6 秒内撤销传 `placement: "original"`，原位置超出范围时放在末尾。从抽屉贴回传 `placement: "first"`，放在手动顺序最前。6 秒是界面提示时长，服务端长期保留已撕下便签。
+- 创建、移动、撕下和恢复会更新受影响便签的位置与版本。操作成功后刷新相关列表。客户端展示时间可转为本地时区，写入时原样传回服务端给出的毫秒级 UTC `updatedAt`。
+
+### 错误处理
+
+失败响应示例为 `{"success":false,"message":"便签已更新，请刷新后重试"}`。400 表示参数、内容或排序位置无效，413 表示请求体超过 2 MiB。未登录返回 401，游客和未获授权的账号返回 403。资源不存在或不属于当前账号时返回 404。
+
+版本过期、重复撕下、编辑已撕下便签或永久删除未撕下便签返回 409。前端应保留未提交草稿并重新获取详情，让用户确认后再保存，避免用旧内容覆盖其他设备的新修改。新建请求超时后先刷新列表，避免重复创建。

@@ -18,6 +18,10 @@ class ClassifierTests(unittest.TestCase):
         migration = 'prisma/migrations/20261214000000_multi_parent_focus/migration.sql'
         self.assertEqual(classify('feat(mianjing): 支持跨父任务计时', ['prisma/schema.prisma', migration]), 'mianjing')
 
+    def test_memo_migration_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261215000000_add_mianjing_memos/migration.sql'
+        self.assertEqual(classify('feat(mianjing): 备忘录', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_shared_unchanged(self):
         self.assertEqual(classify('feat(crush-date): 更新', ['src/modules/crush-date/a.ts']), 'shared')
 
@@ -102,13 +106,26 @@ class ReadinessTests(unittest.TestCase):
                 deploy.ready('https://example.test', sha)
             self.assertEqual(get.call_count, 1)
 
-    def test_ready_release_still_checks_guest_permissions_and_read_routes(self):
+    def test_missing_memos_capability_cannot_release(self):
         from unittest.mock import patch
         import deploy
         sha = 'a' * 40
         health = {
             'status': 'ready', 'apiVersion': 1, 'commit': sha,
             'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1'],
+        }
+        with patch.object(deploy, 'request', return_value={'data': health}) as get:
+            with self.assertRaises(RuntimeError):
+                deploy.ready('https://example.test', sha)
+            self.assertEqual(get.call_count, 1)
+
+    def test_ready_release_still_checks_guest_permissions_and_read_routes(self):
+        from unittest.mock import patch
+        import deploy
+        sha = 'a' * 40
+        health = {
+            'status': 'ready', 'apiVersion': 1, 'commit': sha,
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1'],
         }
         guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
         responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]

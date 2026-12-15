@@ -18,6 +18,10 @@ pnpm dev:mianjing
 
 初始题库迁移为 `20261102000000_add_mianjing`。个人数据迁移 `20261206000000_add_mianjing_personal_data` 创建五张新表，在一个 PostgreSQL DDL 事务中添加约束和索引。多任务迁移 `20261206010000_add_focus_allocations` 为专注记录添加 `allocations` 字段。子任务迁移 `20261207000000_add_focus_subtasks` 增加任务自关联和专注记录的父任务快照。迁移文件位于 `prisma/migrations`，均无业务种子数据。
 
+备忘录迁移 `20261215000000_add_mianjing_memos` 在事务中新增 `mianjing_memos` 和三个查询索引。每张便签一行，按 `user_id` 关联现有用户，删除账号时级联删除。标题、颜色、模式和各行文字与勾选状态都保存在 `content JSONB`。不写入示例或历史便签，不修改专注、做题本或其他产品的数据。
+
+发布时先备份，按面经独立部署流程应用已批准迁移。检查 `GET /api/mianjing/health` 含 `memos-v1`，用管理员账号验证 `GET /api/mianjing/memos`，确认游客访问返回 403。若需回滚，切回上一版服务，保留新增表与其中数据。详见[备忘录联调说明](../api.md#x²-备忘录)。
+
 实现阶段只生成迁移文件和 Prisma Client，不执行生产迁移。上线前需确认数据库、管理员账号和当前全部待执行迁移，特别是仓库中其他产品尚未提交的迁移；备份数据库后，再由部署阶段应用审核过的迁移。不要为上线执行 `prisma migrate dev` 或 reset。
 
 ## 测试

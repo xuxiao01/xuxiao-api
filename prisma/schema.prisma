@@ -42,6 +42,7 @@ model User {
   createdAt                  DateTime           @default(now())
   updatedAt                  DateTime           @updatedAt
   weeklyReportWeeks          WeeklyReportWeek[]
+  mianjingMemos              MianjingMemo[]
   mianjingNotebooks          MianjingNotebook[]
   mianjingNotebookTypes      MianjingNotebookType[]
   mianjingFocusTasks         MianjingFocusTask[]
@@ -269,6 +270,22 @@ model MianjingOccurrence {
   @@index([questionId, createdAt(sort: Desc), id])
   @@index([companyId])
   @@map("mianjing_occurrences")
+}
+
+model MianjingMemo {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     Int       @map("user_id")
+  content    Json      @db.JsonB
+  position   Int
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  archivedAt DateTime? @map("archived_at") @db.Timestamptz(3)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, archivedAt, createdAt(sort: Desc), id], map: "mianjing_memos_newest_idx")
+  @@index([userId, archivedAt, position, id], map: "mianjing_memos_manual_idx")
+  @@index([userId, archivedAt(sort: Desc), id], map: "mianjing_memos_archive_idx")
+  @@map("mianjing_memos")
 }
 
 model MianjingNotebook {

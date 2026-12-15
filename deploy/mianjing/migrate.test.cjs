@@ -9,7 +9,7 @@ const { pendingMigrations } = require('./migrate.cjs');
 test('only approved pending migrations can pass the mianjing database gate', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mianjing-migration-gate-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const newMigration = '20261214000000_multi_parent_focus';
+  const newMigration = '20261215000000_add_mianjing_memos';
   const otherProduct = '20261025000000_add_ningxia_content_item_cities';
   const applied = new Set([
     '20261102000000_add_mianjing',
@@ -17,6 +17,7 @@ test('only approved pending migrations can pass the mianjing database gate', (t)
     '20261206010000_add_focus_allocations',
     '20261207000000_add_focus_subtasks',
     '20261207010000_add_account_focus',
+    '20261214000000_multi_parent_focus',
   ]);
   fs.mkdirSync(path.join(root, newMigration));
   assert.deepEqual(pendingMigrations(root, applied), [newMigration]);

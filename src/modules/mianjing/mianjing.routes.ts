@@ -1,6 +1,7 @@
 import { Router, type IRouter } from 'express';
 import { requireAdmin } from './mianjing.middleware';
 import * as controller from './mianjing.controller';
+import memoRoutes from './memo.routes';
 import personalRoutes from './personal.routes';
 
 const router: IRouter = Router();
@@ -11,6 +12,7 @@ router.get('/company-catalog', controller.getCatalog);
 
 router.use(requireAdmin);
 router.use(personalRoutes);
+router.use('/memos', memoRoutes);
 router.post('/questions', controller.createQuestion);
 router.patch('/questions/:id', controller.updateQuestion);
 router.patch('/questions/:id/meta', controller.updateMeta);
