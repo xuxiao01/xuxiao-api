@@ -18,6 +18,8 @@ pnpm dev:mianjing
 
 初始题库迁移为 `20261102000000_add_mianjing`。个人数据迁移 `20261206000000_add_mianjing_personal_data` 创建五张新表，在一个 PostgreSQL DDL 事务中添加约束和索引。多任务迁移 `20261206010000_add_focus_allocations` 为专注记录添加 `allocations` 字段。子任务迁移 `20261207000000_add_focus_subtasks` 增加任务自关联和专注记录的父任务快照。迁移文件位于 `prisma/migrations`，均无业务种子数据。
 
+做题本迁移 `20261217000000_notebook_problem_tags` 在事务中添加可空的 `leetcode_number` 和有序关联表 `mianjing_notebook_problem_types`。已有单类型保留并写入第一位。历史编号只在迁移时根据标题开头的题号或明确的力扣标记推断一次，冲突或无依据的留空，保留原标题、刷题进度和顺序。先部署后端，确认健康检查包含 `notebook-tags-v1` 后再发布前端。可在测试题本中验证修改、清空和刷新后仍保留手动选择。
+
 备忘录迁移 `20261215000000_add_mianjing_memos` 在事务中新增 `mianjing_memos` 和三个查询索引。每张便签一行，按 `user_id` 关联现有用户，删除账号时级联删除。标题、颜色、模式和各行文字与勾选状态都保存在 `content JSONB`。不写入示例或历史便签，不修改专注、做题本或其他产品的数据。
 
 发布时先备份，按面经独立部署流程应用已批准迁移。检查 `GET /api/mianjing/health` 含 `memos-v1`，用管理员账号验证 `GET /api/mianjing/memos`，确认游客访问返回 403。若需回滚，切回上一版服务，保留新增表与其中数据。详见[备忘录联调说明](../api.md#x²-备忘录)。

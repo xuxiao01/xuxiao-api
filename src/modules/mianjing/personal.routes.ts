@@ -38,6 +38,12 @@ router.post('/notebooks/:id/problems', async (req, res) => {
       success(await personal.addProblem(owner(req), id(req), input.problemInput.parse(req.body))),
     );
 });
+router.patch('/notebooks/:id/problems/:problemId', async (req, res) => {
+  const problem = await personal.updateProblem(
+    owner(req), id(req), id(req, 'problemId'), input.problemPatch.parse(req.body),
+  );
+  res.json(success(problem));
+});
 router.patch('/notebooks/:id/problems/:problemId/progress', async (req, res) => {
   res.json(
     success(

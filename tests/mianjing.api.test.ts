@@ -112,6 +112,54 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await control.query(readFileSync(
       resolve('prisma/migrations/20261215000000_add_mianjing_memos/migration.sql'), 'utf8',
     ));
+    // Migrate realistic v1 rows before booting the current API.
+    const bookId = randomUUID();
+    const tagId = randomUUID();
+    await control.query(`INSERT INTO "User" (id,email,username,"passwordHash","updatedAt")
+          VALUES (9,'legacy@example.test','legacy','unused',now())`);
+    await control.query('INSERT INTO mianjing_notebooks(id,user_id,name) VALUES ($1,9,$2)', [
+      bookId,
+      '旧题本',
+    ]);
+    await control.query('INSERT INTO mianjing_notebook_types VALUES ($1,9,$2,1)', [tagId, '链表']);
+    const cases = [
+      '215. 第K大',
+      '补充题4（力扣 912）',
+      '环形链表（力扣141；链表）',
+      '21. 链表（力扣22）',
+      '求和 123',
+      '3.14',
+      '力扣 999999999999',
+    ];
+    for (const [i, title] of cases.entries()) {
+      await control.query(
+        `INSERT INTO mianjing_notebook_problems
+            (id,notebook_id,type_id,title,url,position,practice_count,mastery)
+            VALUES ($1,$2,$3,$4,'https://leetcode.cn/problems/two-sum/',$5,4,'good')`,
+        [randomUUID(), bookId, i === 2 ? tagId : null, title, i + 1],
+      );
+    }
+    await control.query(
+      readFileSync(
+        resolve('prisma/migrations/20261217000000_notebook_problem_tags/migration.sql'),
+        'utf8',
+      ),
+    );
+    const legacy =
+      await control.query(`SELECT p.title, p.leetcode_number, t.type_id, p.practice_count, p.mastery
+          FROM mianjing_notebook_problems p LEFT JOIN mianjing_notebook_problem_types t ON p.id=t.problem_id
+          ORDER BY p.position`);
+    expect(legacy.rows).toEqual(
+      cases.map((title, i) => ({
+        title,
+        leetcode_number: [215, 912, 141][i] ?? null,
+        type_id: i === 2 ? tagId : null,
+        practice_count: '4',
+        mastery: 'good',
+      })),
+    );
+    await control.query('DELETE FROM "User" WHERE id=9');
+
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -158,7 +206,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (createdTables) {
       await control.query('ROLLBACK');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problem_types, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -488,6 +536,77 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     ).toEqual([null, null]);
     expect((await request('DELETE', path)).status).toBe(200);
     expect(await db.mianjingNotebookProblem.count()).toBe(0);
+  });
+
+  it('新旧题支持三个有序标签、独立修改题号和进度、删除后保留其余标签', async () => {
+    const book = (await request('POST', '/notebooks', { name: '高频' })).body.data;
+    const path = '/notebooks/' + book.id;
+    const ids: string[] = [];
+    for (const name of ['链表', '快慢指针', '哈希', '其他']) {
+      ids.push((await request('POST', '/notebook-types', { name })).body.data.id);
+    }
+    const [a, b, c] = ids;
+    const input = { title: '环形链表', url: 'https://leetcode.cn/problems/linked-list-cycle/' };
+    const old = (await request('POST', path + '/problems', { ...input, typeId: null })).body.data;
+    expect(old).toMatchObject({ typeIds: [], leetcodeNumber: null });
+    const item = path + '/problems/' + old.id;
+    const patch = (data: unknown) => request('PATCH', item, data);
+    expect((await patch({ typeIds: [b, a, c] })).body.data).toMatchObject({
+      typeIds: [b, a, c],
+      typeId: b,
+    });
+    expect((await patch({ leetcodeNumber: 141 })).body.data).toMatchObject({
+      typeIds: [b, a, c],
+      leetcodeNumber: 141,
+    });
+    expect(
+      (await request('PATCH', item + '/progress', { kind: 'increment' })).body.data.typeIds,
+    ).toEqual([b, a, c]);
+    for (const bad of [
+      {},
+      { typeIds: ids },
+      { typeIds: [a, a] },
+      { title: '改名' },
+      ...[0, -1, 1.5, 2147483648, '12'].map((leetcodeNumber) => ({ leetcodeNumber })),
+    ]) {
+      expect((await patch(bad)).status).toBe(400);
+    }
+    const other = await db.mianjingNotebookType.create({
+      data: { userId: 1, name: '私有', position: 1 },
+    });
+    expect((await patch({ typeIds: [a, other.id], leetcodeNumber: 1 })).status).toBe(404);
+    expect((await request('PATCH', item, { typeIds: [] }, guestToken)).status).toBe(403);
+    expect((await request('PATCH', item, { typeIds: [] }, visitorToken)).status).toBe(403);
+    expect((await request('POST', path + '/problems', { ...input, typeIds: ids })).status).toBe(
+      400,
+    );
+    const next = await request('POST', path + '/problems', {
+      ...input,
+      typeIds: [a, c],
+      leetcodeNumber: 141,
+    });
+    expect(next.body.data).toMatchObject({ typeIds: [a, c], typeId: a, leetcodeNumber: 141 });
+    expect(
+      (await request('GET', '/notebook-types')).body.data.map(
+        (t: { problemCount: number }) => t.problemCount,
+      ),
+    ).toEqual([2, 1, 2, 0]);
+    await request('DELETE', '/notebook-types/' + b);
+    expect((await request('GET', path)).body.data.problems[0]).toMatchObject({
+      typeIds: [a, c],
+      typeId: a,
+      leetcodeNumber: 141,
+      practiceCount: 1,
+    });
+    expect(
+      (await db.mianjingNotebookProblem.findUniqueOrThrow({ where: { id: old.id } })).typeId,
+    ).toBe(a);
+    expect((await patch({ typeIds: [], leetcodeNumber: null })).body.data).toMatchObject({
+      typeIds: [],
+      typeId: null,
+      leetcodeNumber: null,
+      practiceCount: 1,
+    });
   });
 
   it('任务完成可恢复，记录保留任务快照，删除后重试不能复活记录', async () => {
@@ -930,7 +1049,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -942,6 +1061,17 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     } finally {
       config.MIANJING_GUEST_JWT_SECRET = previous;
     }
+  });
+
+  it('缺少题目类型关联表时健康检查阻止新版前端发布', async () => {
+    await control.query('ALTER TABLE mianjing_notebook_problem_types RENAME TO unavailable_types');
+    try {
+      expect((await request('GET', '/health', undefined, null)).status).toBe(503);
+    } finally {
+      await control.query('ALTER TABLE unavailable_types RENAME TO mianjing_notebook_problem_types');
+    }
+    const restored = await request('GET', '/health', undefined, null);
+    expect(restored.body.data.capabilities).toContain('notebook-tags-v1');
   });
 
   it('缺少分配字段时后端返回 503，恢复字段后才声明多任务支持', async () => {
@@ -966,6 +1096,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'focus-account-v1',
       'focus-multi-parent-v1',
       'memos-v1',
+      'notebook-tags-v1',
     ]);
   });
 
@@ -1028,6 +1159,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'mianjing_focus_sessions',
       'mianjing_focus_tasks',
       'mianjing_memos',
+      'mianjing_notebook_problem_types',
       'mianjing_notebook_problems',
       'mianjing_notebook_types',
       'mianjing_notebooks',

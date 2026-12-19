@@ -1,7 +1,6 @@
 import type {
   MianjingFocusRecord,
   MianjingFocusTask,
-  MianjingNotebookProblem,
   Prisma,
 } from '../../generated/client';
 import { prisma } from '../../lib/prisma';
@@ -11,6 +10,7 @@ import type {
   NotebookInput,
   NotebookPatch,
   ProblemInput,
+  ProblemPatch,
   ProgressInput,
   TaskPatch,
 } from './personal.schema';
@@ -43,8 +43,31 @@ function summary({
   return { ...notebook, problemCount: _count.problems };
 }
 
-function problemView({ id, title, url, typeId, practiceCount, mastery }: MianjingNotebookProblem) {
-  return { id, title, url, typeId, practiceCount: Number(practiceCount), mastery };
+const problemInclude = {
+  tags: { select: { typeId: true }, orderBy: { position: 'asc' } },
+} satisfies Prisma.MianjingNotebookProblemInclude;
+
+function problemView({
+  id,
+  title,
+  url,
+  leetcodeNumber,
+  typeId,
+  tags,
+  practiceCount,
+  mastery,
+}: Prisma.MianjingNotebookProblemGetPayload<{ include: typeof problemInclude }>) {
+  const typeIds = tags.length ? tags.map((tag) => tag.typeId) : typeId ? [typeId] : [];
+  return {
+    id,
+    title,
+    url,
+    leetcodeNumber,
+    typeIds,
+    typeId: typeIds[0] ?? null,
+    practiceCount: Number(practiceCount),
+    mastery,
+  };
 }
 
 export async function listNotebooks(userId: number) {
@@ -60,7 +83,7 @@ export async function getNotebook(userId: number, id: string) {
   const row = requireRow(
     await prisma.mianjingNotebook.findUnique({
       where: { id, userId },
-      select: { ...notebookSummary, problems: { orderBy: { position: 'asc' } } },
+      select: { ...notebookSummary, problems: { include: problemInclude, orderBy: { position: 'asc' } } },
     }),
     '做题本不存在',
   );
@@ -103,14 +126,14 @@ export async function deleteNotebook(userId: number, id: string) {
 const typeView = {
   id: true,
   name: true,
-  _count: { select: { problems: true } },
+  _count: { select: { tags: true } },
 } satisfies Prisma.MianjingNotebookTypeSelect;
 function typeSummary({
   id,
   name,
   _count,
 }: Prisma.MianjingNotebookTypeGetPayload<{ select: typeof typeView }>) {
-  return { id, name, problemCount: _count.problems };
+  return { id, name, problemCount: _count.tags };
 }
 
 export async function listTypes(userId: number) {
@@ -173,9 +196,27 @@ export async function updateType(userId: number, id: string, name: string) {
 
 export async function deleteType(userId: number, id: string) {
   return write(userId, async (tx) => {
+    // Keep the first remaining tag visible to older clients.
+    await tx.$executeRaw`
+      UPDATE mianjing_notebook_problems p
+      SET type_id = (
+        SELECT t.type_id FROM mianjing_notebook_problem_types t
+        WHERE t.problem_id = p.id AND t.type_id <> ${id}::uuid ORDER BY t.position LIMIT 1
+      )
+      FROM mianjing_notebooks n
+      WHERE p.notebook_id = n.id AND n.user_id = ${userId} AND p.type_id = ${id}::uuid
+    `;
     const { count } = await tx.mianjingNotebookType.deleteMany({ where: { id, userId } });
     if (!count) throw new AppError(404, '题目类型不存在');
   });
+}
+
+async function problemTags(tx: Prisma.TransactionClient, userId: number, ids: string[]) {
+  if (ids.length) {
+    const count = await tx.mianjingNotebookType.count({ where: { userId, id: { in: ids } } });
+    if (count !== ids.length) throw new AppError(404, '题目类型不存在，请重新选择');
+  }
+  return ids.map((typeId, index) => ({ typeId, position: index + 1 }));
 }
 
 export async function addProblem(userId: number, notebookId: string, input: ProblemInput) {
@@ -187,23 +228,49 @@ export async function addProblem(userId: number, notebookId: string, input: Prob
       }),
       '做题本不存在',
     );
-    if (input.typeId) {
-      requireRow(
-        await tx.mianjingNotebookType.findUnique({
-          where: { id: input.typeId, userId },
-          select: { id: true },
-        }),
-        '题目类型不存在',
-      );
-    }
+    const { typeIds, ...fields } = input;
+    const tags = await problemTags(tx, userId, typeIds);
     const { _max } = await tx.mianjingNotebookProblem.aggregate({
       where: { notebookId },
       _max: { position: true },
     });
     return problemView(
       await tx.mianjingNotebookProblem.create({
-        data: { notebookId, ...input, position: (_max.position ?? 0) + 1 },
+        data: {
+          notebookId,
+          ...fields,
+          position: (_max.position ?? 0) + 1,
+          typeId: typeIds[0] ?? null,
+          tags: { create: tags },
+        },
+        include: problemInclude,
       }),
+    );
+  });
+}
+
+export async function updateProblem(
+  userId: number,
+  notebookId: string,
+  id: string,
+  input: ProblemPatch,
+) {
+  return write(userId, async (tx) => {
+    const where = { id, notebookId, notebook: { userId } };
+    requireRow(
+      await tx.mianjingNotebookProblem.findUnique({ where, select: { id: true } }),
+      '题目不存在',
+    );
+    const { typeIds, leetcodeNumber } = input;
+    const data: Prisma.MianjingNotebookProblemUncheckedUpdateInput = { leetcodeNumber };
+    if (typeIds !== undefined) {
+      const tags = await problemTags(tx, userId, typeIds);
+      await tx.mianjingNotebookProblemType.deleteMany({ where: { problemId: id } });
+      data.tags = { create: tags };
+      data.typeId = typeIds[0] ?? null;
+    }
+    return problemView(
+      await tx.mianjingNotebookProblem.update({ where, data, include: problemInclude }),
     );
   });
 }
@@ -228,7 +295,7 @@ export async function updateProgress(
         : input.kind === 'count'
           ? { practiceCount: BigInt(input.count) }
           : { mastery: input.mastery };
-    return problemView(await tx.mianjingNotebookProblem.update({ where, data }));
+    return problemView(await tx.mianjingNotebookProblem.update({ where, data, include: problemInclude }));
   });
 }
 

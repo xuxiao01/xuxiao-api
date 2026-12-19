@@ -17,7 +17,7 @@ CI 使用 Node.js 22、24，执行单元、真实 PostgreSQL 接口及发布保�
 ## 自动发布
 
 1. 上传 SHA 校验产物到 `/www/wwwroot/mianjing-api/incoming/<SHA>-<RUN>-<ATTEMPT>`，加独立文件锁并拒绝过时 main。
-2. 校验数据库已应用迁移与文件 SHA-256。已应用但未入 Git 的历史从原服务只读复制，校验后归档。允许新增 `20261102000000_add_mianjing`、`20261206000000_add_mianjing_personal_data`、`20261206010000_add_focus_allocations` 、`20261207000000_add_focus_subtasks`、`20261207010000_add_account_focus` 和 `20261214000000_multi_parent_focus`。失败记录、未知待执行迁移或校验不一致均停止。
+2. 校验数据库已应用迁移与文件 SHA-256。已应用但未入 Git 的历史从原服务只读复制，校验后归档。允许新增 `20261102000000_add_mianjing`、`20261206000000_add_mianjing_personal_data`、`20261206010000_add_focus_allocations` 、`20261207000000_add_focus_subtasks`、`20261207010000_add_account_focus`、`20261214000000_multi_parent_focus`、`20261215000000_add_mianjing_memos` 和 `20261217000000_notebook_problem_tags`。失败记录、未知待执行迁移或校验不一致均停止。
 3. 有白名单待执行迁移时用 pg_dump 备份到 `/www/backup/mianjing-deploy/<release>/database.dump`，目录 700，校验 pg_restore 列表。只允许面经迁移执行，不改其他表。
 4. 原子切换独立 current 链接，仅启动或重启 mianjing-api；本机就绪通过后才安装独立 Nginx include，备份配置、语法检查后平滑重载。
 5. HTTPS 检查公开 `/api/mianjing/health` 的 `apiVersion=1`、就绪状态、SHA，以及 `personal-data-v1`、`focus-allocations-v1` 、`focus-subtasks-v1`、`focus-account-v1` 和 `focus-multi-parent-v1`，再验证游客 /me、列表、公司库。比较共享进程 PID 和环境文件摘要，保留五个版本。

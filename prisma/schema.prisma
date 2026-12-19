@@ -308,6 +308,7 @@ model MianjingNotebookType {
   position Int
   user     User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
   problems MianjingNotebookProblem[]
+  tags     MianjingNotebookProblemType[]
 
   @@unique([userId, position], map: "mianjing_notebook_types_owner_position_key")
   @@map("mianjing_notebook_types")
@@ -316,6 +317,8 @@ model MianjingNotebookType {
 model MianjingNotebookProblem {
   id            String                @id @default(uuid()) @db.Uuid
   notebookId    String                @map("notebook_id") @db.Uuid
+  leetcodeNumber Int?                 @map("leetcode_number")
+  tags          MianjingNotebookProblemType[]
   typeId        String?               @map("type_id") @db.Uuid
   title         String
   url           String
@@ -328,6 +331,19 @@ model MianjingNotebookProblem {
   @@unique([notebookId, position], map: "mianjing_notebook_problems_book_position_key")
   @@index([typeId])
   @@map("mianjing_notebook_problems")
+}
+
+model MianjingNotebookProblemType {
+  problemId String                  @map("problem_id") @db.Uuid
+  typeId    String                  @map("type_id") @db.Uuid
+  position  Int                     @db.SmallInt
+  problem   MianjingNotebookProblem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  type      MianjingNotebookType    @relation(fields: [typeId], references: [id], onDelete: Cascade)
+
+  @@id([problemId, typeId])
+  @@unique([problemId, position])
+  @@index([typeId])
+  @@map("mianjing_notebook_problem_types")
 }
 
 model MianjingFocusTask {

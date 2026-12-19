@@ -37,6 +37,23 @@ export const notebookPatch = z
   .partial()
   .refine((value) => value.name !== undefined || value.cover !== undefined, '至少提交一个修改字段');
 export const nameInput = z.object({ name }).strict();
+const leetcodeNumber = z.number().int().min(1).max(2147483647).nullable();
+const typeIds = z
+  .array(idSchema)
+  .max(3, '最多选择 3 个题目类型')
+  .refine((ids) => new Set(ids).size === ids.length, '题目类型不能重复');
+
+export const problemPatch = z
+  .object({
+    leetcodeNumber: leetcodeNumber.optional(),
+    typeIds: typeIds.optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.leetcodeNumber !== undefined || value.typeIds !== undefined,
+    '至少提交一个修改字段',
+  );
+
 export const problemInput = z
   .object({
     title: name,
@@ -49,9 +66,21 @@ export const problemInput = z
         context.addIssue({ code: 'custom', message: '请输入有效的 HTTPS 力扣题目链接' });
         return z.NEVER;
       }),
-    typeId: idSchema.nullable().default(null),
+    leetcodeNumber: leetcodeNumber.default(null),
+    typeIds: typeIds.optional(),
+    typeId: idSchema.nullable().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) =>
+      input.typeId === undefined || !input.typeIds || input.typeId === (input.typeIds[0] ?? null),
+    '题目类型不一致',
+  )
+  .transform(({ typeId, typeIds, ...rest }) => ({
+    ...rest,
+    typeIds: typeIds ?? (typeId ? [typeId] : []),
+  }));
+
 export const progressInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('increment') }).strict(),
   z.object({ kind: z.literal('count'), count }).strict(),
@@ -105,6 +134,7 @@ export const focusInput = z
 export type NotebookInput = z.output<typeof notebookInput>;
 export type NotebookPatch = z.output<typeof notebookPatch>;
 export type ProblemInput = z.output<typeof problemInput>;
+export type ProblemPatch = z.output<typeof problemPatch>;
 export type ProgressInput = z.output<typeof progressInput>;
 export type TaskPatch = z.output<typeof taskPatch>;
 export type FocusInput = z.output<typeof focusInput>;

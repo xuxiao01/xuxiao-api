@@ -18,6 +18,10 @@ class ClassifierTests(unittest.TestCase):
         migration = 'prisma/migrations/20261214000000_multi_parent_focus/migration.sql'
         self.assertEqual(classify('feat(mianjing): 支持跨父任务计时', ['prisma/schema.prisma', migration]), 'mianjing')
 
+    def test_problem_tags_migration_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261217000000_notebook_problem_tags/migration.sql'
+        self.assertEqual(classify('feat(mianjing): 做题本多标签', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_memo_migration_uses_isolated_deploy(self):
         migration = 'prisma/migrations/20261215000000_add_mianjing_memos/migration.sql'
         self.assertEqual(classify('feat(mianjing): 备忘录', ['prisma/schema.prisma', migration]), 'mianjing')
@@ -125,7 +129,7 @@ class ReadinessTests(unittest.TestCase):
         sha = 'a' * 40
         health = {
             'status': 'ready', 'apiVersion': 1, 'commit': sha,
-            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1'],
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1'],
         }
         guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
         responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]

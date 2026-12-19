@@ -187,7 +187,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 ## GET /health（公开）
 
-返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1","focus-multi-parent-v1","memos-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配、子任务和备忘录迁移字段。未就绪返回 503 和通用提示。
+返回 `{success:true,data:{status:"ready",apiVersion:1,commit:"40位SHA",capabilities:["personal-data-v1","focus-allocations-v1","focus-subtasks-v1","focus-account-v1","focus-multi-parent-v1","memos-v1","notebook-tags-v1"]}}`。检查管理员配置、独立游客密钥、共享题库和个人数据表，以及分配、子任务、备忘录、做题本类型关联表和力扣序号字段。未就绪返回 503 和通用提示。
 
 ## 个人做题本与专注数据
 
@@ -200,11 +200,12 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | GET /notebooks/:id | 返回题本卡片和按录入顺序排列的 problems。 |
 | PATCH /notebooks/:id | 提交 name 或 cover，返回更新后的题本卡片。 |
 | DELETE /notebooks/:id | 删除题本及本内题目。 |
-| POST /notebooks/:id/problems | 提交 title、HTTPS 力扣题目链接 url、可空 typeId。 |
+| POST /notebooks/:id/problems | 提交 title、HTTPS 力扣题目链接 url，可选 leetcodeNumber 和 typeIds。返回新增题目。 |
+| PATCH /notebooks/:id/problems/:problemId | 提交 leetcodeNumber、typeIds 中的至少一项，返回更新后的完整题目。 |
 | PATCH /notebooks/:id/problems/:problemId/progress | 提交 `{ kind: 'increment' }`、`{ kind: 'count', count }` 或 `{ kind: 'mastery', mastery }`，返回更新后的题目。 |
 | GET /notebook-types | 按录入顺序返回 id、name、problemCount。 |
 | POST /notebook-types、PATCH /notebook-types/:id | 提交 name，返回题目类型。 |
-| DELETE /notebook-types/:id | 把引用该类型的题目标记为未分类，并删除类型。 |
+| DELETE /notebook-types/:id | 删除该类型及其关联。其余类型保持原顺序，最后一个类型被移除后题目归为未分类。 |
 | GET /focus-tasks | 返回 id、title、可空的 parentId、createdAt、completedAt，以毫秒时间戳表达时间。 |
 | POST /focus-tasks | 提交 title 和可选 parentId。父任务必须是同账号一级待办任务。 |
 | PATCH /focus-tasks/:id | 提交 title 或布尔值 completed，返回更新后的任务。 |
@@ -213,11 +214,18 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status。单任务可提交 task（id、title），多任务提交 allocations（每项包含 id、title、percent，比例合计 100）。为子任务计时时可附 parentTask（id、title）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
 | DELETE /focus-records/:id | 从明细和统计移除此轮。已删除 ID 的旧 PUT 返回 410。 |
 
+题本详情、新增题目、修改题目及保存进度的题目对象均包含以下字段。
+
+- `leetcodeNumber` 为 1 至 2147483647 的整数或 null。新建时前端根据题目名或所粘贴的链接文字建议编号，提交时以用户输入为准，未提交则为 null。PATCH 传 null 可清空，省略则保留原值。
+- `typeIds` 是按选择顺序排列的 0 至 3 个不重复的本账号类型 UUID。PATCH 传入数组即整体替换，传 [] 表示未分类，省略则保留原值。每个参与关联的类型都计入该题的引用数。筛选时只要包含目标类型即命中。
+- `typeId` 兼容旧客户端，返回首个类型或 null。POST 仍可只传 typeId，同时提交时须与 typeIds 的首项或空数组对应的 null 一致。PATCH 不接受旧字段或标题、链接及进度字段。
+- 非法格式、重复类型或超过上限返回 400。题本、题目或任意类型不存在或不属于当前账号时返回 404，整次修改不生效。
+
 掌握程度可取 poor、fair、good 或 null。计时模式可取 count-up、countdown。正常完成使用 completed，倒计时提前结束使用 ended-early。关联任务删除后，历史可返回 task.id 为 null、task.title 为原名。删除接口成功响应中的 data 为 null。
 
 父任务的子任务全部完成后，再手动完成父任务。恢复已完成父任务后可恢复或添加子任务。对违反这些要求的操作返回 409。历史父任务归属按快照计算。历史混合记录的 `parentTask.elapsedMs` 为本父任务获分的用时，省略时计入整轮用时。该字段只在读取时返回。
 
-前端发布要求 `personal-data-v1`、`focus-allocations-v1` 、`focus-subtasks-v1`、`focus-account-v1` 和 `focus-multi-parent-v1` 均就绪。
+前端发布要求 `personal-data-v1`、`focus-allocations-v1`、`focus-subtasks-v1`、`focus-account-v1`、`focus-multi-parent-v1`、`memos-v1` 和 `notebook-tags-v1` 均就绪。
 
 
 ### 账号计时与 Mac
