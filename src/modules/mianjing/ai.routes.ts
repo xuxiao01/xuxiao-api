@@ -173,10 +173,16 @@ routes.get('/focus-attributions/:id', async (req, res) => {
   const userId = req.user!.userId,
     id = idSchema.parse(req.params.id);
   const job = await prisma.mianjingAttributionJob.findFirst({
-    where: { id, userId, expiresAt: { gt: new Date() } },
-    select: { status: true, result: true },
+    where: { id, userId },
+    select: { status: true, result: true, expiresAt: true },
   });
-  if (!job) throw new AppError(410, '分析已取消、超时或 Mac 离线');
+  if (!job) throw new AppError(410, '分析已取消或授权已撤销，请检查 Mac 授权后重试');
+  if (+job.expiresAt <= Date.now()) {
+    const reason = job.status === 'waiting' ? 'Mac 未响应，请检查客户端是否在线'
+      : job.status === 'preparing' ? '本机索引准备超时，请检查 Mac 索引状态'
+      : job.status === 'processing' ? '模型分析超时，请稍后重试' : '读取或传输超时，请重试';
+    throw new AppError(410, reason);
+  }
   res.json(success({ status: job.status, result: job.status === 'done' ? job.result : null }));
 });
 routes.delete('/focus-attributions/:id', async (req, res) => {

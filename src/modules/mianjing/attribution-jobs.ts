@@ -42,7 +42,7 @@ const stale = () => new AppError(409, '本轮状态已变化，请重试');
 const expiry = (ms: number) => new Date(Date.now() + ms);
 // Expired entries are inaccessible immediately, including when a client disappears.
 const cleanup = setInterval(
-  () => void jobs.deleteMany({ where: { expiresAt: { lt: new Date() } } }).catch(() => {}),
+  () => void jobs.deleteMany({ where: { expiresAt: { lt: expiry(-10000) } } }).catch(() => {}),
   60000,
 );
 cleanup.unref();
@@ -124,9 +124,10 @@ export async function grantDevice(userId: number, id: string, grant: string | nu
     return { grant };
   });
 }
-export async function claim(d: Device, grant: string) {
+export async function claim(d: Device, grant: string, indexed = false, expectedId?: string) {
   const job = await jobs.findFirst({
     where: {
+      ...(expectedId && { id: expectedId }),
       deviceId: d.id,
       userId: d.userId,
       grant,
@@ -148,7 +149,7 @@ export async function claim(d: Device, grant: string) {
   const ticket = randomUUID();
   const changed = await jobs.updateMany({
     where: { id: job.id, status: 'waiting', expiresAt: { gt: new Date() } },
-    data: { status: 'reading', ticket, expiresAt: expiry(120000) },
+    data: { status: indexed ? 'preparing' : 'reading', ticket, expiresAt: expiry(indexed ? 300000 : 120000) },
   });
   if (!changed.count) return null;
   return {
@@ -222,6 +223,7 @@ async function classify(
     })),
   });
   if (Buffer.byteLength(input) > 160000) throw new Error();
+  let failure = 'failed';
   for (const [index, config] of plan.configs.entries()) {
     const row = await prisma.mianjingAiConfig.findFirst({
       where: { ...config, userId: d.userId, approved: true, enabled: true },
@@ -233,35 +235,43 @@ async function classify(
     )
       throw stale();
     const remaining = until - Date.now();
-    if (remaining < 100) throw stale();
+    if (remaining < 100) throw new ModelFailure('model_timeout');
+    const signal = AbortSignal.timeout(Math.min(remaining, 15000));
     try {
       const output = await complete(
         row,
         instruction,
         input,
-        AbortSignal.timeout(Math.min(remaining, 15000)),
+        signal,
       );
       const hits = parseHits(events, plan.tasks, output);
       state.hits.push(...hits);
       if (!state.used.includes(row.model)) state.used.push(row.model);
       state.fallback ||= index > 0;
       return;
-    } catch {
-      /* No prompts or provider errors go to logs. */
+    } catch (error) {
+      if (signal.aborted) failure = 'model_timeout';
+      else if (error instanceof AppError) failure = 'provider_error';
+      else if (error instanceof Error && 'code' in error) failure = 'connection_error';
+      else failure = 'failed';
     }
   }
-  throw new Error();
+  throw new ModelFailure(failure);
 }
+
+class ModelFailure extends Error {}
 
 export async function upload(id: string, d: Device, body: z.infer<typeof uploadSchema>) {
   const { ticket, grant, events, last } = body;
-  const filter = { ...valid(id, d, grant), ticket, status: 'reading' };
+  const filter = { ...valid(id, d, grant), ticket, status: { in: ['reading', 'preparing'] } };
   const job = await jobs.findFirst({ where: filter });
-  if (
-    !job ||
-    !(await jobs.updateMany({ where: filter, data: { status: 'processing', ticket: null } })).count
-  )
-    throw stale();
+  if (!job) throw stale();
+  // Only the first accepted batch starts the model budget. Retries cannot extend it.
+  const expiresAt = job.result == null ? expiry(120000) : job.expiresAt;
+  const started = await jobs.updateMany({
+    where: filter, data: { status: 'processing', ticket: null, expiresAt },
+  });
+  if (!started.count) throw stale();
   const plan = job.snapshot as Plan;
   const state = (job.result as PartialResult | null) ?? {
     hits: [],
@@ -280,7 +290,7 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
     )
       throw new Error();
     if (events.some((e) => e.role === 'user'))
-      await classify(id, d, grant, plan, events, state, +job.expiresAt);
+      await classify(id, d, grant, plan, events, state, +expiresAt);
     if (!last) {
       const next = randomUUID();
       if (
@@ -310,10 +320,11 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
   } catch (e) {
     const status = body.failed
       ? 'incompatible'
+      : e instanceof ModelFailure ? e.message
       : e instanceof AppError && e.statusCode === 422
         ? 'empty'
         : 'failed';
-    await jobs.updateMany({ where, data: { status, result: {} } });
+    await jobs.updateMany({ where, data: { status, result: {}, expiresAt: expiry(60000) } });
   }
   return {};
 }

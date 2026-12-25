@@ -347,7 +347,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - 两个接口均需管理员身份。请求体传 baseUrl 和临时 key，或传 baseUrl 和已启用、已授权的本人配置 id。保存的密钥仅能用于原地址。两种操作都不写配置、不读取对话、不自动切换备用模型。上游错误不会原样返回。
 - GET /ai/configs 返回按优先级排序的配置和尾号。POST /ai/configs 新增，PATCH /ai/configs/:id 修改（原地址不变时可省略 key），DELETE 删除。更换地址需新密钥和接收方确认。PUT /ai/configs/order 提交完整的 ids 数组。POST /ai/configs/:id/test 使用固定测试消息，返回 ms。
 - Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
-- POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取，处理最多 120 秒。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
+- POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
 - Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
 - PUT /focus-project-links/:ref 提交 taskId 记住匹配，DELETE 清除。本轮无权重时不覆盖草稿。只有 POST /focus-session/actions 的 save 才写入记录，fromMs 和 toMs 需同时出现，响应 corrected 为真表示已校正。
 
@@ -366,3 +366,12 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 ```json
 {"success":true,"data":{"jobId":"<uuid>"}}
 ```
+
+### Mac 本机工作空间
+
+- 带设备凭据访问 `GET /focus-session` 时，已授权设备会收到 `workspaceVersion: 1` 和 `aiJobId`。没有有效任务时编号为 null。设备发现任务已变更应取消旧分析。领取时可附加 `jobId` 以防迟到请求领取新任务，启用索引的客户端还发 `indexed: true`。准备阶段状态为 `preparing`，后续沿用 `reading` 和 `processing`。
+- 设备用 `POST /focus-attributions/device/workspace` 上报 `grant`、可选的操作回执 `ack`、索引状态 `state`（off、building、ready、paused、error）、计数 threads、messages、roots、projects、bytes 和毫秒时间 since、updated。仅允许这些字段，不接收本机目录、会话文件或真实路径。
+- 网页用 `GET /focus-devices` 查看本账号设备的 `workspace`。只返回状态、汇总和待处理动作，不返回 grant。状态超过 25 秒未刷新时省略 workspace。
+- 网页用 `POST /focus-devices/:id/workspace` 提交 `{ "action": "initialize" }`。可选动作还有 add、pause、resume、rebuild 和 clear。客户端通过设备轮询中的 workspaceCommand 接收命令并回传编号。操作 20 秒内未领取可能失效。初始化及添加目录由 Mac 显式选择，清除需本机确认。成功提交仅表示已排队。
+- 状态及待处理操作使用单服务进程内存，重启会丢弃，等待设备重新上报。多副本部署前需改为共享短期存储。索引与聊天正文不会作为工作空间状态写入服务器数据库。
+- 分析失败状态增加 model_timeout、connection_error 和 provider_error。前端保留原草稿。检索权限仍与计时授权分离，旧客户端可以继续按次读取。

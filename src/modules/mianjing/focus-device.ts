@@ -1,3 +1,4 @@
+import { workspaceStatus } from './workspace';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Request, RequestHandler } from 'express';
 import { z } from 'zod';
@@ -77,7 +78,7 @@ export async function listDevices(userId: number) {
     orderBy: { createdAt: 'desc' },
     select: { id: true, aiGrant:true, createdAt: true, expiresAt: true },
   });
-  return devices.map(({ id, aiGrant, createdAt, expiresAt }) => ({ id, ...(aiGrant && { attribution: true }), createdAt: +createdAt, expiresAt: +expiresAt }));
+  return devices.map(({ id, aiGrant, createdAt, expiresAt }) => ({ id, ...(aiGrant && { attribution: true, workspace: workspaceStatus({id, userId, aiGrant}) }), createdAt: +createdAt, expiresAt: +expiresAt }));
 }
 
 export async function revokeDevice(userId: number, id: string) {

@@ -1070,6 +1070,34 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       expect((await request('POST',base,query)).status).toBe(403);
       expect((await request('POST',base+'/device/grant')).status).toBe(403);
       const {grant}=(await request('POST',base+'/device/grant',{},token)).body.data;
+      const report = { grant, state: 'ready', threads: 3, messages: 12, roots: 1, projects: 3,
+        bytes: 2048, since: fromMs, updated: toMs };
+      const reportPath = base + '/device/workspace';
+      const commandPath = '/focus-devices/' + deviceId + '/workspace';
+      expect((await request('POST', reportPath, report)).status).toBe(403);
+      expect((await request('POST', reportPath, { ...report, path: 'private' }, token)).status).toBe(400);
+      expect((await request('POST', reportPath, report, token)).status).toBe(200);
+      const list = (await request('GET', '/focus-devices')).body.data;
+      expect(list[0].workspace).toMatchObject({ state: 'ready', messages: 12 });
+      expect(JSON.stringify(list)).not.toContain(grant);
+      expect((await request('POST', commandPath, { action:'pause' }, guestToken)).status).toBe(403);
+      expect((await request('POST', commandPath, { action:'pause' })).status).toBe(200);
+      const poll = async () => (await request('GET', '/focus-session', undefined, token)).body.data;
+      const command = (await poll()).workspaceCommand;
+      expect(command.action).toBe('pause');
+      expect((await request('POST', reportPath, { ...report, ack: command.id }, token)).status).toBe(200);
+      expect((await poll()).workspaceCommand).toBeUndefined();
+      const { createJob } = loadBuilt('../dist/modules/mianjing/attribution-jobs');
+      const previous = await createJob(2, { ...query, requestId: randomUUID() });
+      const lateClaim = await request('POST', base+'/device/claim', { grant, jobId: randomUUID() }, token);
+      expect(lateClaim.body.data).toBeNull();
+      const indexed = (await request('POST', base+'/device/claim', { grant, indexed: true, jobId: previous },token)).body.data;
+      expect((await poll()).aiJobId).toBe(previous);
+      expect((await request('GET', base+'/'+previous)).body.data.status).toBe('preparing');
+      await request('DELETE',base+'/'+previous);
+      expect((await poll()).aiJobId).toBeNull();
+      expect((await request('POST', base+'/device/'+previous+'/evidence',
+        { grant, ticket:indexed.ticket, last:true, events:[] },token)).status).toBe(409);
       const {jobId}=(await request('POST',base,query)).body.data;
       expect((await request('POST',base,query)).body.data.jobId).toBe(jobId);
       const claim=async()=> (await request('POST',base+'/device/claim',{grant},token)).body.data;
@@ -1087,6 +1115,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       expect(JSON.stringify(done)).not.toContain('synthetic private');
       expect(await db.mianjingFocusRecord.count()).toBe(0);
       await request('DELETE','/focus-devices/'+deviceId+'/attribution');
+      expect((await request('POST', reportPath, report, token)).status).toBe(403);
       expect((await request('GET',base+'/'+jobId)).status).toBe(410);
       expect((await request('GET','/focus-session',undefined,token)).status).toBe(200);
       const saved=(await request('POST','/focus-session/actions',{action:'save',roundId,revision:0,

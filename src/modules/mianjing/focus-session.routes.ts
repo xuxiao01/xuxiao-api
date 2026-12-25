@@ -1,3 +1,4 @@
+import { heartbeat, queueWorkspace, workspaceCommand } from './workspace';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma';
 import { claim, grantDevice, upload, uploadSchema } from './attribution-jobs';
@@ -37,10 +38,20 @@ routes.get('/focus-session', authenticateFocus, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const d = res.locals.focusDevice;
   const session = await focusSession(focusOwner(req, d));
-  const waiting = d?.aiGrant && session.pending && await prisma.mianjingAttributionJob.count({
-    where: { deviceId:d.id, grant:d.aiGrant, roundId:session.pending.id, status:'waiting', expiresAt:{gt:new Date()} },
+  const job = d?.aiGrant && session.pending && await prisma.mianjingAttributionJob.findFirst({
+    where: { deviceId: d.id, grant: d.aiGrant, roundId: session.pending.id, revision: session.revision,
+      status: { in: ['waiting', 'preparing', 'reading', 'processing'] }, expiresAt: { gt: new Date() } },
+    select: { id: true, status: true },
   });
-  res.json(success({ ...session, ...(d?.aiGrant && { aiGrant:d.aiGrant, aiWaiting:Boolean(waiting) }) }));
+  res.json(success({ ...session, ...(d?.aiGrant && {
+    aiGrant: d.aiGrant, aiWaiting: job?.status === 'waiting', aiJobId: job?.id ?? null,
+    workspaceVersion: 1, workspaceCommand: workspaceCommand(d),
+  }) }));
+});
+
+routes.post('/focus-devices/:id/workspace', ...safe, authorizeLimit, async (req, res) => {
+  await queueWorkspace(req.user!.userId, idSchema.parse(req.params.id), req.body);
+  res.json(success(null));
 });
 
 routes.post('/focus-session/actions', authenticateFocus, async (req, res) => {
@@ -90,6 +101,10 @@ routes.use('/focus-attributions/device',authenticateFocus,(_req,res,next)=>{
   if(!res.locals.focusDevice) throw new AppError(403,'仅限已配对的 Mac');
   next();
 });
+routes.post('/focus-attributions/device/workspace', (req, res) => {
+  heartbeat(res.locals.focusDevice, req.body);
+  res.json(success({}));
+});
 routes.post('/focus-attributions/device/grant',async(req,res)=>{
   const d=res.locals.focusDevice;
   res.json(success(await grantDevice(d.userId,d.id,randomUUID())));
@@ -99,7 +114,10 @@ routes.delete('/focus-attributions/device/grant',async(_req,res)=>{
   res.json(success(await grantDevice(d.userId,d.id,null)));
 });
 routes.post('/focus-attributions/device/claim',async(req,res)=>{
-  res.json(success(await claim(res.locals.focusDevice,idSchema.parse(req.body.grant))));
+  const expectedId = idSchema.optional().parse(req.body.jobId);
+  res.json(success(await claim(
+    res.locals.focusDevice, idSchema.parse(req.body.grant), req.body.indexed === true, expectedId,
+  )));
 });
 routes.post('/focus-attributions/device/:id/evidence',async(req,res)=>{
   if(Number(req.headers['content-length'])>524288) throw new AppError(413,'对话分块过大');
