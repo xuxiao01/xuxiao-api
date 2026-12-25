@@ -7,7 +7,14 @@ import { success, fail } from '../../utils/response';
 import { AppError } from '../../utils/app-error';
 import { idSchema } from './mianjing.schema';
 import { write } from './personal.service';
-import { complete, configSchema, publicConfig, seal } from './ai-provider';
+import {
+  complete,
+  configSchema,
+  listModels,
+  publicConfig,
+  seal,
+  type ProviderCredential,
+} from './ai-provider';
 import { createJob, submitSchema, stopJob } from './attribution-jobs';
 import { projectRef } from './focus-attribution';
 
@@ -60,6 +67,61 @@ routes.route('/ai/configs/:id').delete(async (req, res) => {
   await write(userId, (tx) => tx.mianjingAiConfig.deleteMany({ where: { id, userId } }));
   res.json(success(null));
 });
+const probeSchema = configSchema
+  .pick({ baseUrl: true, key: true })
+  .extend({
+    id: idSchema.optional(),
+  })
+  .strict();
+const testSchema = probeSchema.extend({ model: configSchema.shape.model });
+
+async function probeCredential(
+  userId: number,
+  input: z.infer<typeof probeSchema>,
+): Promise<ProviderCredential> {
+  const { id, baseUrl, key } = input;
+  if (key) return { key, baseUrl };
+  if (!id) throw new AppError(400, '请填写 API Key');
+  const row = await prisma.mianjingAiConfig.findFirst({
+    where: { id, userId, baseUrl, approved: true, enabled: true },
+  });
+  if (!row) throw new AppError(400, '原密钥不可用或地址已更改，请填写当前地址的 API Key');
+  return row;
+}
+
+// Never return upstream error bodies or echo submitted credentials.
+async function probe(c: ProviderCredential, model?: string) {
+  const start = Date.now();
+  const signal = AbortSignal.timeout(10000);
+  try {
+    if (!model) return { models: await listModels(c, signal) };
+    await complete({ ...c, model }, 'Reply OK', 'ping', signal);
+    return { ms: Date.now() - start };
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    if (signal.aborted) throw new AppError(504, '服务商响应超时，请稍后重试');
+    throw new AppError(
+      502,
+      model
+        ? '连接失败，请检查服务地址及模型是否支持对话'
+        : '无法获取模型列表，请检查服务地址或手动填写模型 ID',
+    );
+  }
+}
+
+routes.post('/ai/models', limit, async (req, res) => {
+  const parsed = probeSchema.safeParse(req.body);
+  if (!parsed.success) throw new AppError(400, '请检查公网 HTTPS 地址及 API Key');
+  const c = await probeCredential(req.user!.userId, parsed.data);
+  res.json(success(await probe(c)));
+});
+routes.post('/ai/test', limit, async (req, res) => {
+  const parsed = testSchema.safeParse(req.body);
+  if (!parsed.success) throw new AppError(400, '请检查公网 HTTPS 地址、API Key 及模型名称');
+  const c = await probeCredential(req.user!.userId, parsed.data);
+  res.json(success(await probe(c, parsed.data.model)));
+});
+
 routes.post('/ai/configs/:id/test', limit, async (req, res) => {
   const userId = req.user!.userId,
     id = idSchema.parse(req.params.id);
@@ -67,13 +129,7 @@ routes.post('/ai/configs/:id/test', limit, async (req, res) => {
     where: { id, userId, enabled: true, approved: true },
   });
   if (!row) throw new AppError(400, '请先启用并确认接收方');
-  const start = Date.now();
-  try {
-    await complete(row, 'Reply OK', 'ping', AbortSignal.timeout(10000));
-  } catch {
-    throw new AppError(502, '连接失败，请检查地址、模型、密钥和额度');
-  }
-  res.json(success({ ms: Date.now() - start }));
+  res.json(success(await probe(row, row.model)));
 });
 
 const upsert: RequestHandler = async (req, res) => {

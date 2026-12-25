@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { activeSpans, summarize, parseHits, type Hit } from './focus-attribution';
-import { configSchema, isPublic } from './ai-provider';
+import { checkProviderAddresses, configSchema, isPublic, parseModels } from './ai-provider';
 const m = 60000;
 const hit = (minute: number, task = 'a'): Hit => ({
   at: minute * m,
@@ -29,6 +29,52 @@ describe('focus attribution', () => {
     expect(() =>
       parseHits([{ ...hit(1), text: 'a', role: 'user' }], [], '[{"i":0,"task":9,"reading":false}]'),
     ).toThrow();
+  });
+  it('lists unique valid model IDs without provider metadata', () => {
+    const data = [
+      { id: 'demo-10', owner: 'private' },
+      { id: 'demo-2' },
+      { id: ' demo-2 ' },
+      { id: 'vendor/model:free' },
+      { id: '' },
+      { id: 'a'.repeat(129) },
+      { id: 0 },
+      null,
+    ];
+    expect(parseModels({ data })).toEqual(['demo-2', 'demo-10', 'vendor/model:free']);
+    expect(parseModels({ data: [] })).toEqual([]);
+    expect(() => parseModels({ error: 'unsupported' })).toThrow();
+  });
+  it('only accepts proxy DNS for a local, explicit OpenAI draft probe', () => {
+    const baseUrl = 'https://api.openai.com/v1';
+    const draft = { baseUrl, key: 'test-only' };
+    const ips = ['198.18.0.98'];
+    try {
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('MIANJING_LOCAL_OPENAI_FAKE_IP', '0');
+      expect(() => checkProviderAddresses(draft, ips)).toThrow('代理虚拟地址');
+      vi.stubEnv('MIANJING_LOCAL_OPENAI_FAKE_IP', '1');
+      expect(() => checkProviderAddresses(draft, ips)).not.toThrow();
+      expect(() =>
+        checkProviderAddresses({ ...draft, baseUrl: 'https://api.openai.com.example.org/v1' }, ips),
+      ).toThrow();
+      expect(() =>
+        checkProviderAddresses({ ...draft, baseUrl: 'https://api.openai.com:8080/v1' }, ips),
+      ).toThrow();
+      expect(() => checkProviderAddresses(draft, [...ips, '127.0.0.1'])).toThrow();
+      expect(() => checkProviderAddresses(draft, ['169.254.169.254'])).toThrow();
+      expect(() =>
+        checkProviderAddresses(
+          { baseUrl, secret: 'stored' } as import('../../generated/client').MianjingAiConfig,
+          ips,
+        ),
+      ).toThrow();
+      vi.stubEnv('NODE_ENV', 'production');
+      expect(() => checkProviderAddresses(draft, ips)).toThrow();
+      expect(isPublic(ips[0])).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
   it('rejects nonpublic and disguised loopback endpoints', () => {
     for (const ip of [

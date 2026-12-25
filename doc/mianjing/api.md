@@ -341,6 +341,10 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 下列路径均相对 /api/mianjing。网页登录需要管理员账号。设备请求需独立的配对凭据。
 
+本地调试如果系统代理使用 198.18.0.0/15 虚拟地址，可在预览进程同时设置 `NODE_ENV=development` 和 `MIANJING_LOCAL_OPENAI_FAKE_IP=1`。仅适用于手动输入密钥且地址严格为 `https://api.openai.com/v1` 的查询与测试。保持 TLS 证书验证、地址固定与禁止重定向。正式服务和已存储密钥不使用此选项。
+
+- POST /ai/models 按 OpenAI 兼容协议请求服务商的 GET /models，返回去重排序的 models 数组。POST /ai/test 额外传 model，发送固定 ping 测试 Chat Completions 并返回 ms。测试可能消耗额度。列表中的模型不一定都支持对话。
+- 两个接口均需管理员身份。请求体传 baseUrl 和临时 key，或传 baseUrl 和已启用、已授权的本人配置 id。保存的密钥仅能用于原地址。两种操作都不写配置、不读取对话、不自动切换备用模型。上游错误不会原样返回。
 - GET /ai/configs 返回按优先级排序的配置和尾号。POST /ai/configs 新增，PATCH /ai/configs/:id 修改（原地址不变时可省略 key），DELETE 删除。更换地址需新密钥和接收方确认。PUT /ai/configs/order 提交完整的 ids 数组。POST /ai/configs/:id/test 使用固定测试消息，返回 ms。
 - Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
 - POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取，处理最多 120 秒。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。

@@ -1005,6 +1005,44 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(await db.mianjingFocusRecord.count()).toBe(1);
   });
 
+  it('获取模型与保存前测试仅限本人，临时密钥不落库，已保存密钥绑定原地址', async () => {
+    const provider = loadBuilt('../dist/modules/mianjing/ai-provider');
+    const list = vi.spyOn(provider, 'listModels').mockResolvedValue(['demo-a', 'demo-b']);
+    const chat = vi.spyOn(provider, 'complete').mockResolvedValue('OK');
+    const baseUrl = 'https://example.invalid/v1';
+    const key = 'fixture-draft-only';
+    const model = 'demo-b';
+    try {
+      const draft = { baseUrl, key };
+      expect((await request('POST', '/ai/models', draft, guestToken)).status).toBe(403);
+      expect((await request('POST', '/ai/test', { ...draft, model }, null)).status).toBe(401);
+      expect((await request('POST', '/ai/models', { ...draft, baseUrl: 'https://127.0.0.1' })).status).toBe(400);
+      expect(list).not.toHaveBeenCalled();
+      const result = await request('POST', '/ai/models', draft);
+      expect(result.body.data).toEqual({ models: ['demo-a', 'demo-b'] });
+      expect((await request('POST', '/ai/test', { ...draft, model })).body.data.ms).toBeGreaterThanOrEqual(0);
+      expect(chat).toHaveBeenCalledWith({ ...draft, model }, 'Reply OK', 'ping', expect.any(AbortSignal));
+      expect(await db.mianjingAiConfig.count()).toBe(0);
+
+      const { id } = (await request('POST', '/ai/configs', {
+        ...draft, model, name: 'example', approved: true, enabled: true,
+      })).body.data;
+      expect((await request('POST', '/ai/models', { id, baseUrl: baseUrl + '/other' })).status).toBe(400);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect((await request('POST', '/ai/models', { id, baseUrl })).status).toBe(200);
+      expect((await request('POST', '/ai/test', { id, baseUrl, model: 'demo-a' })).status).toBe(200);
+      expect(chat.mock.calls[1][0]).toMatchObject({ id, baseUrl, model: 'demo-a' });
+      expect((await db.mianjingAiConfig.findFirst())?.model).toBe(model);
+      list.mockRejectedValueOnce(new Error(key));
+      const failed = await request('POST', '/ai/models', draft);
+      expect(failed.status).toBe(502);
+      expect(JSON.stringify(failed.body)).not.toContain(key);
+    } finally {
+      list.mockRestore();
+      chat.mockRestore();
+    }
+  });
+
   it('归因授权、密文存储、主备切换、一次性领取及校正时间保存', async () => {
     const base = '/focus-attributions';
     const provider = loadBuilt('../dist/modules/mianjing/ai-provider');
