@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const mianjingConfigSchema = z.object({
+  MIANJING_AI_MASTER_KEY: z.string().optional(),
   MIANJING_GUEST_JWT_SECRET: z.string().optional(),
   MIANJING_ADMIN_USER_ID: z.preprocess(
     (value) => (value === '' ? undefined : value),

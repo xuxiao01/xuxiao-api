@@ -32,6 +32,9 @@ importers:
       express-rate-limit:
         specifier: ^8.6.2
         version: 8.6.2(express@5.2.1)
+      ipaddr.js:
+        specifier: 1.9.1
+        version: 1.9.1
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3

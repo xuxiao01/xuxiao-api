@@ -29,12 +29,18 @@ export async function health(_req: Request, res: Response) {
       FROM mianjing_focus_sessions AS sessions, mianjing_focus_devices AS devices LIMIT 0`;
     await prisma.$queryRaw`SELECT id, user_id, content, position, created_at, updated_at, archived_at
       FROM mianjing_memos LIMIT 0`;
+    await prisma.$queryRaw`SELECT c.secret,j.status,l.project_ref,s.spans,d.ai_grant,r.corrected
+      FROM mianjing_ai_configs c, mianjing_focus_attribution_jobs j, mianjing_focus_project_links l,
+        mianjing_focus_sessions s, mianjing_focus_devices d, mianjing_focus_records r LIMIT 0`;
     res.json(
       success({
         status: 'ready',
         apiVersion: 1,
         commit,
-        capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1'],
+        capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1',
+          ...(Buffer.from(mianjingConfig.MIANJING_AI_MASTER_KEY ?? '', 'base64').length === 32
+            ? ['focus-ai-v1'] : []),
+        ],
       }),
     );
   } catch {

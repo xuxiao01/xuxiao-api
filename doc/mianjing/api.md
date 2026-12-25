@@ -334,3 +334,31 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 失败响应示例为 `{"success":false,"message":"便签已更新，请刷新后重试"}`。400 表示参数、内容或排序位置无效，413 表示请求体超过 2 MiB。未登录返回 401，游客和未获授权的账号返回 403。资源不存在或不属于当前账号时返回 404。
 
 版本过期、重复撕下、编辑已撕下便签或永久删除未撕下便签返回 409。前端应保留未提交草稿并重新获取详情，让用户确认后再保存，避免用旧内容覆盖其他设备的新修改。新建请求超时后先刷新列表，避免重复创建。
+
+## 专注归因与 AI 模型管理
+
+执行 20261226000000_focus_ai 增量迁移并重新生成 Prisma 客户端。部署环境单独注入 MIANJING_AI_MASTER_KEY，使用随机 32 字节的 Base64 编码。该值与密文分开备份，替换前需重加密已有密钥。缺失时普通计时照常可用。服务仅支持可解析到公网 IPv4 的 HTTPS 地址，不跟随跳转。对话经过本机过滤后仍可能含业务信息，禁用反向代理和 APM 的请求体、响应体和认证头采样。
+
+下列路径均相对 /api/mianjing。网页登录需要管理员账号。设备请求需独立的配对凭据。
+
+- GET /ai/configs 返回按优先级排序的配置和尾号。POST /ai/configs 新增，PATCH /ai/configs/:id 修改（原地址不变时可省略 key），DELETE 删除。更换地址需新密钥和接收方确认。PUT /ai/configs/order 提交完整的 ids 数组。POST /ai/configs/:id/test 使用固定测试消息，返回 ms。
+- Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
+- POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取，处理最多 120 秒。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
+- Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
+- PUT /focus-project-links/:ref 提交 taskId 记住匹配，DELETE 清除。本轮无权重时不覆盖草稿。只有 POST /focus-session/actions 的 save 才写入记录，fromMs 和 toMs 需同时出现，响应 corrected 为真表示已校正。
+
+示例配置与分析请求使用占位符，任务顺序与快照及补选顺序一致。
+
+```json
+{"name":"主力","model":"model-id","key":"placeholder","baseUrl":"https://example.invalid/v1","enabled":true,"approved":true}
+```
+
+```json
+{"requestId":"<uuid>","deviceId":"<uuid>","roundId":"<uuid>","revision":4,"fromMs":1800000000000,"toMs":1800003600000,"elapsedMs":3600000,"draftVersion":"v1","shares":[{"id":"<uuid>","percent":50,"locked":false},{"id":"<uuid>","percent":50,"locked":false}]}
+```
+
+成功响应示例
+
+```json
+{"success":true,"data":{"jobId":"<uuid>"}}
+```

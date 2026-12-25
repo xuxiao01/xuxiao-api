@@ -57,7 +57,7 @@ export const authenticateFocus: RequestHandler = async (req, res, next) => {
     const secretHash = hash(token);
     const device = await prisma.mianjingFocusDevice.findFirst({
       where: { secretHash, pkceChallenge: null, expiresAt: { gt: new Date() } },
-      select: { id: true, userId: true },
+      select: { id: true, userId: true, aiGrant: true },
     });
     if (!device || !isMianjingAdmin(device.userId)) throw invalid();
     res.locals.focusDevice = { ...device, secretHash };
@@ -75,9 +75,9 @@ export async function listDevices(userId: number) {
   const devices = await prisma.mianjingFocusDevice.findMany({
     where: { userId, pkceChallenge: null, expiresAt: { gt: new Date() } },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, createdAt: true, expiresAt: true },
+    select: { id: true, aiGrant:true, createdAt: true, expiresAt: true },
   });
-  return devices.map(({ id, createdAt, expiresAt }) => ({ id, createdAt: +createdAt, expiresAt: +expiresAt }));
+  return devices.map(({ id, aiGrant, createdAt, expiresAt }) => ({ id, ...(aiGrant && { attribution: true }), createdAt: +createdAt, expiresAt: +expiresAt }));
 }
 
 export async function revokeDevice(userId: number, id: string) {

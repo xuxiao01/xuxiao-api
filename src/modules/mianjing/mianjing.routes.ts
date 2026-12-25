@@ -1,3 +1,4 @@
+import aiRoutes from './ai.routes';
 import { Router, type IRouter } from 'express';
 import { requireAdmin } from './mianjing.middleware';
 import * as controller from './mianjing.controller';
@@ -11,6 +12,7 @@ router.get('/questions/:id', controller.getQuestion);
 router.get('/company-catalog', controller.getCatalog);
 
 router.use(requireAdmin);
+router.use(aiRoutes);
 router.use(personalRoutes);
 router.use('/memos', memoRoutes);
 router.post('/questions', controller.createQuestion);

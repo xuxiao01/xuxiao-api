@@ -34,6 +34,9 @@ enum CrushDatePlanPeriod {
 }
 
 model User {
+  aiConfigs MianjingAiConfig[]
+  attributionJobs MianjingAttributionJob[]
+  projectLinks MianjingProjectLink[]
   id                         Int                @id @default(autoincrement())
   email                      String             @unique
   username                   String
@@ -347,6 +350,7 @@ model MianjingNotebookProblemType {
 }
 
 model MianjingFocusTask {
+  links MianjingProjectLink[]
   id          String                @id @default(uuid()) @db.Uuid
   userId      Int                   @map("user_id")
   parentId    String?               @map("parent_id") @db.Uuid
@@ -364,6 +368,7 @@ model MianjingFocusTask {
 }
 
 model MianjingFocusRecord {
+  corrected Boolean @default(false)
   id         String            @id @db.Uuid
   userId     Int               @map("user_id")
   taskId     String?           @map("task_id") @db.Uuid
@@ -385,6 +390,7 @@ model MianjingFocusRecord {
 }
 
 model MianjingFocusSession {
+  spans Json?
   userId             Int       @id @map("user_id")
   revision           Int       @default(0)
   mode               String    @default("count-up")
@@ -406,6 +412,8 @@ model MianjingFocusSession {
 }
 
 model MianjingFocusDevice {
+  aiGrant String? @map("ai_grant") @db.Uuid
+  jobs MianjingAttributionJob[]
   id            String   @id @db.Uuid
   userId        Int      @map("user_id")
   secretHash    String   @unique @map("secret_hash")
@@ -462,4 +470,53 @@ model PrChangeLogFile {
 
   @@unique([prId, path])
   @@map("pr_change_log_files")
+}
+
+model MianjingAiConfig {
+  id String @id @default(uuid()) @db.Uuid
+  userId Int @map("user_id")
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  name String
+  baseUrl String @map("base_url")
+  model String
+  enabled Boolean
+  approved Boolean
+  priority Int
+  secret String
+  last4 String
+  version Int @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([userId, priority])
+  @@map("mianjing_ai_configs")
+}
+
+model MianjingAttributionJob {
+  id String @id @default(uuid()) @db.Uuid
+  userId Int @map("user_id")
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  deviceId String @map("device_id") @db.Uuid
+  device MianjingFocusDevice @relation(fields:[deviceId],references:[id],onDelete:Cascade)
+  roundId String @unique @map("round_id") @db.Uuid
+  requestId String @map("request_id") @db.Uuid
+  revision Int
+  grant String @db.Uuid
+  status String
+  ticket String? @db.Uuid
+  snapshot Json
+  result Json?
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  @@unique([userId,requestId])
+  @@index([expiresAt])
+  @@map("mianjing_focus_attribution_jobs")
+}
+
+model MianjingProjectLink {
+  userId Int @map("user_id")
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  projectRef String @map("project_ref")
+  taskId String @map("task_id") @db.Uuid
+  task MianjingFocusTask @relation(fields:[taskId],references:[id],onDelete:Cascade)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@id([userId,projectRef])
+  @@map("mianjing_focus_project_links")
 }

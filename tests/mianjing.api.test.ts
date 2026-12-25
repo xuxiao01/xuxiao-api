@@ -112,6 +112,10 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await control.query(readFileSync(
       resolve('prisma/migrations/20261215000000_add_mianjing_memos/migration.sql'), 'utf8',
     ));
+    await control.query(readFileSync(
+      resolve('prisma/migrations/20261226000000_focus_ai/migration.sql'), 'utf8',
+    ));
+    vi.stubEnv('MIANJING_AI_MASTER_KEY', randomBytes(32).toString('base64'));
     // Migrate realistic v1 rows before booting the current API.
     const bookId = randomUUID();
     const tagId = randomUUID();
@@ -206,7 +210,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (createdTables) {
       await control.query('ROLLBACK');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problem_types, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_ai_configs, mianjing_focus_attribution_jobs, mianjing_focus_project_links, mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problem_types, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -224,6 +228,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
   });
 
   beforeEach(async () => {
+    await db.mianjingAiConfig.deleteMany();
     await db.mianjingMemo.deleteMany();
     await db.mianjingFocusDevice.deleteMany();
     await db.mianjingFocusSession.deleteMany();
@@ -1000,6 +1005,58 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     expect(await db.mianjingFocusRecord.count()).toBe(1);
   });
 
+  it('归因授权、密文存储、主备切换、一次性领取及校正时间保存', async () => {
+    const base = '/focus-attributions';
+    const provider = loadBuilt('../dist/modules/mianjing/ai-provider');
+    const mock = vi.spyOn(provider, 'complete').mockRejectedValueOnce(new Error('quota'))
+      .mockResolvedValue('[{"i":0,"task":0,"reading":false}]');
+    try {
+      const input = {name:'first', key:'example-only-abcdef', enabled:true, approved:true,
+        model:'demo1',baseUrl:'https://example.invalid/v1'};
+      expect((await request('POST','/ai/configs',input,guestToken)).status).toBe(403);
+      const first = (await request('POST','/ai/configs',input)).body.data;
+      expect(first.last4).toBe('cdef');
+      expect(JSON.stringify(first)).not.toContain(input.key);
+      expect((await db.mianjingAiConfig.findFirst())?.secret).not.toContain(input.key);
+      await request('POST','/ai/configs',{...input,name:'second',model:'demo2'});
+      const verifier=randomBytes(32).toString('base64url');
+      await request('POST','/focus-devices/authorize',{challenge:createHash('sha256').update(verifier).digest('base64url')});
+      const token=(await request('POST','/focus-devices/exchange',{verifier},null)).body.data.token;
+      const deviceId=(await request('GET','/focus-devices')).body.data[0].id;
+      const roundId=randomUUID(),toMs=Date.now(),fromMs=toMs-7200000;
+      const items=['a','b'].map(title=>({id:randomUUID(),title}));
+      await db.mianjingFocusSession.create({data:{userId:2,roundId,openedAt:new Date(fromMs+60000),endedAt:new Date(toMs),
+        elapsedMs:7140000n,taskSnapshot:{items},spans:[[fromMs+60000,toMs]]}});
+      const query={deviceId,requestId:randomUUID(),roundId,revision:0,draftVersion:'draft',fromMs,toMs,
+        elapsedMs:7200000,shares:items.map(({id})=>({id,percent:50,locked:false}))};
+      expect((await request('POST',base,query)).status).toBe(403);
+      expect((await request('POST',base+'/device/grant')).status).toBe(403);
+      const {grant}=(await request('POST',base+'/device/grant',{},token)).body.data;
+      const {jobId}=(await request('POST',base,query)).body.data;
+      expect((await request('POST',base,query)).body.data.jobId).toBe(jobId);
+      const claim=async()=> (await request('POST',base+'/device/claim',{grant},token)).body.data;
+      const job=await claim();
+      expect(job.spans).toEqual([[fromMs,toMs]]);
+      expect(await claim()).toBeNull();
+      const evidence={ticket:job.ticket,grant,last:true,events:[{at:fromMs+600000,thread:'a'.repeat(64),
+        label:'demo',project:'b'.repeat(64),role:'user',text:'synthetic private message'}]};
+      const send=()=>request('POST',base+'/device/'+jobId+'/evidence',evidence,token);
+      expect((await send()).status).toBe(200);
+      expect((await send()).status).toBe(409);
+      expect(mock).toHaveBeenCalledTimes(2);
+      const done=(await request('GET',base+'/'+jobId)).body.data;
+      expect(done.result).toMatchObject({fallback:true,used:['demo2'],direct:300000});
+      expect(JSON.stringify(done)).not.toContain('synthetic private');
+      expect(await db.mianjingFocusRecord.count()).toBe(0);
+      await request('DELETE','/focus-devices/'+deviceId+'/attribution');
+      expect((await request('GET',base+'/'+jobId)).status).toBe(410);
+      expect((await request('GET','/focus-session',undefined,token)).status).toBe(200);
+      const saved=(await request('POST','/focus-session/actions',{action:'save',roundId,revision:0,
+        shares:[60,40],elapsedMs:7200000,fromMs,toMs})).body.data.record;
+      expect(saved).toMatchObject({openedAt:fromMs,endedAt:toMs,corrected:true});
+    } finally { mock.mockRestore(); }
+  });
+
   it('Mac 授权只兑换一次，仅可控制计时，撤销后立即失效', async () => {
     const verifier = randomBytes(32).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -1049,7 +1106,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       status: 'ready',
       apiVersion: 1,
       commit: 'a'.repeat(40),
-      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1'],
+      capabilities: ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1', 'focus-ai-v1'],
     });
     const config = loadBuilt('../dist/modules/mianjing/mianjing.config').mianjingConfig;
     const previous = config.MIANJING_GUEST_JWT_SECRET;
@@ -1097,6 +1154,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'focus-multi-parent-v1',
       'memos-v1',
       'notebook-tags-v1',
+      'focus-ai-v1',
     ]);
   });
 
@@ -1153,8 +1211,11 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'mianjing_%' ORDER BY tablename",
     );
     expect(rows.rows.map((row) => row.tablename)).toEqual([
+      'mianjing_ai_configs',
       'mianjing_companies',
+      'mianjing_focus_attribution_jobs',
       'mianjing_focus_devices',
+      'mianjing_focus_project_links',
       'mianjing_focus_records',
       'mianjing_focus_sessions',
       'mianjing_focus_tasks',

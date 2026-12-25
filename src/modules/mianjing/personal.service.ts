@@ -419,6 +419,7 @@ export function recordView(record: MianjingFocusRecord) {
     mode,
     openedAt: startedAt.getTime(),
     endedAt: endedAt.getTime(),
+    ...(record.corrected && { corrected: true }),
     elapsedMs: Number(elapsedMs),
     status: reward ? 'completed' : 'ended-early',
     reward,

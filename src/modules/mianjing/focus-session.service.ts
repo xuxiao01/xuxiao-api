@@ -18,7 +18,7 @@ const idleRound = {
 };
 function empty(userId: number): State {
   return {
-    ...idleRound, userId, revision: 0, mode: 'count-up', minutes: 25,
+    ...idleRound, spans: null, userId, revision: 0, mode: 'count-up', minutes: 25,
     selectionMode: 'single', selectedParentIds: [], multiExcludedSubtaskIds: [],
     selectedTaskId: null, excludedSubtaskIds: [], taskSnapshot: null,
   };
@@ -108,7 +108,7 @@ function roundTasks({ items, parentTask }: Snapshot): { task?: Item; tasks?: Ite
   };
 }
 
-async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: string[]): Promise<Snapshot> {
+export async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: string[]): Promise<Snapshot> {
   const snapshot = state.taskSnapshot as Snapshot;
   if (!ids) return snapshot;
   const { items, parentTask } = snapshot;
@@ -197,8 +197,23 @@ async function persist(tx: Prisma.TransactionClient, session: State, change: Pri
   });
 }
 
-function clear(tx: Prisma.TransactionClient, session: State) {
-  return persist(tx, session, { ...idleRound, taskSnapshot: Prisma.DbNull });
+function closedSpans(session: State, end: Date) {
+  if (!Array.isArray(session.spans)) return Prisma.DbNull;
+  const spans = session.spans as number[][];
+  return session.runningSince ? [...spans, [+session.runningSince, +end]] : spans;
+}
+
+export function validRange(session: State, from: number, to: number, elapsed: number) {
+  const day = 86400000;
+  if (!session.openedAt || !session.endedAt || from < +session.openedAt - day ||
+      to > +session.endedAt + day || to <= from || elapsed > to - from ||
+      (session.mode === 'countdown' && Number(session.elapsedMs) === session.minutes * minuteMs &&
+        elapsed !== Number(session.elapsedMs))) throw new AppError(400, '请检查本轮起止时间和专注时长');
+}
+
+async function clear(tx: Prisma.TransactionClient, session: State) {
+  if (session.roundId) await tx.mianjingAttributionJob.deleteMany({ where: { roundId: session.roundId } });
+  return persist(tx, session, { ...idleRound, spans: Prisma.DbNull, taskSnapshot: Prisma.DbNull });
 }
 
 async function save(tx: Prisma.TransactionClient, session: State, record = pendingRecord(session)) {
@@ -208,7 +223,8 @@ async function save(tx: Prisma.TransactionClient, session: State, record = pendi
   });
   return tx.mianjingFocusRecord.create({
     data: {
-      id: record.id, userId: session.userId, startedAt: session.openedAt!, endedAt: session.endedAt!,
+      id: record.id, userId: session.userId, startedAt: new Date(record.openedAt), endedAt: new Date(record.endedAt),
+      corrected: record.openedAt !== +session.openedAt! || record.endedAt !== +session.endedAt!,
       elapsedMs: BigInt(elapsedMs), mode: session.mode, rewardCode: rewardCode({ elapsedMs, status }),
       taskId: stillExists?.id, taskTitle: task?.title, allocations, parentTask,
     },
@@ -221,7 +237,7 @@ async function settle(tx: Prisma.TransactionClient, session: State, now: Date) {
   const ended = { ...session, endedAt: due, runningSince: null, elapsedMs: BigInt(session.minutes * minuteMs) };
   const snapshot = session.taskSnapshot as Snapshot;
   if (snapshot.items.length >= 2) {
-    return persist(tx, session, { endedAt: due, runningSince: null, elapsedMs: ended.elapsedMs });
+    return persist(tx, session, { spans: closedSpans(session, due), endedAt: due, runningSince: null, elapsedMs: ended.elapsedMs });
   }
   await save(tx, ended);
   return clear(tx, session);
@@ -313,13 +329,13 @@ export async function applyFocusAction(
         const selection = await taskSelection(tx, state);
         if (!selection.canStart) throw new AppError(409, '请选择任务或至少一项子任务');
         state = await persist(tx, state, {
-          roundId: randomUUID(), openedAt: now, runningSince: now, taskSnapshot: selection.snapshot,
+          roundId: randomUUID(), spans: [], openedAt: now, runningSince: now, taskSnapshot: selection.snapshot,
         });
         break;
       }
       case 'pause':
         requirePhase(currentPhase === 'running');
-        state = await persist(tx, state, { runningSince: null, elapsedMs: BigInt(tally(state, now)) });
+        state = await persist(tx, state, { spans: closedSpans(state, now), runningSince: null, elapsedMs: BigInt(tally(state, now)) });
         break;
       case 'resume':
         requirePhase(currentPhase === 'paused');
@@ -329,7 +345,7 @@ export async function applyFocusAction(
         requirePhase(currentPhase === 'running' || currentPhase === 'paused');
         const elapsedMs = tally(state, now);
         state = elapsedMs < 1000 ? await clear(tx, state) :
-          await persist(tx, state, { runningSince: null, endedAt: now, elapsedMs: BigInt(elapsedMs) });
+          await persist(tx, state, { spans: closedSpans(state, now), runningSince: null, endedAt: now, elapsedMs: BigInt(elapsedMs) });
         break;
       }
       case 'save': {
@@ -355,6 +371,12 @@ export async function applyFocusAction(
         }
         if (state.mode === 'count-up' || candidate.status === 'ended-early')
           candidate.elapsedMs = input.elapsedMs;
+        if (input.fromMs !== undefined || input.toMs !== undefined) {
+          if (!input.fromMs || !input.toMs) throw new AppError(400, '请同时填写开始和结束时间');
+          validRange(state, input.fromMs, input.toMs, candidate.elapsedMs);
+          candidate.openedAt = input.fromMs;
+          candidate.endedAt = input.toMs;
+        }
         record = recordView(await save(tx, state, candidate));
         state = await clear(tx, state);
         break;

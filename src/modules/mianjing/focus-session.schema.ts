@@ -22,6 +22,8 @@ export const sessionAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('discard'), ...change, roundId: idSchema }).strict(),
   z.object({
     action: z.literal('save'),
+    fromMs: z.number().int().positive().optional(),
+    toMs: z.number().int().positive().optional(),
     ...change,
     roundId: idSchema,
     elapsedMs: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER),

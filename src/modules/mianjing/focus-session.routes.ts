@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { prisma } from '../../lib/prisma';
+import { claim, grantDevice, upload, uploadSchema } from './attribution-jobs';
 import { Router, type IRouter } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { AppError } from '../../utils/app-error';
@@ -32,7 +35,12 @@ const exchangeLimit = rateLimit({
 
 routes.get('/focus-session', authenticateFocus, async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json(success(await focusSession(focusOwner(req, res.locals.focusDevice))));
+  const d = res.locals.focusDevice;
+  const session = await focusSession(focusOwner(req, d));
+  const waiting = d?.aiGrant && session.pending && await prisma.mianjingAttributionJob.count({
+    where: { deviceId:d.id, grant:d.aiGrant, roundId:session.pending.id, status:'waiting', expiresAt:{gt:new Date()} },
+  });
+  res.json(success({ ...session, ...(d?.aiGrant && { aiGrant:d.aiGrant, aiWaiting:Boolean(waiting) }) }));
 });
 
 routes.post('/focus-session/actions', authenticateFocus, async (req, res) => {
@@ -73,4 +81,30 @@ routes.delete('/focus-devices/:id', ...safe, async (req, res) => {
   res.json(success(null));
 });
 
+routes.delete('/focus-devices/:id/attribution', ...safe, async(req,res)=>{
+  res.json(success(await grantDevice(req.user!.userId,idSchema.parse(req.params.id),null)));
+});
+
+routes.use('/focus-attributions/device',authenticateFocus,(_req,res,next)=>{
+  res.set('Cache-Control','no-store');
+  if(!res.locals.focusDevice) throw new AppError(403,'仅限已配对的 Mac');
+  next();
+});
+routes.post('/focus-attributions/device/grant',async(req,res)=>{
+  const d=res.locals.focusDevice;
+  res.json(success(await grantDevice(d.userId,d.id,randomUUID())));
+});
+routes.delete('/focus-attributions/device/grant',async(_req,res)=>{
+  const d=res.locals.focusDevice;
+  res.json(success(await grantDevice(d.userId,d.id,null)));
+});
+routes.post('/focus-attributions/device/claim',async(req,res)=>{
+  res.json(success(await claim(res.locals.focusDevice,idSchema.parse(req.body.grant))));
+});
+routes.post('/focus-attributions/device/:id/evidence',async(req,res)=>{
+  if(Number(req.headers['content-length'])>524288) throw new AppError(413,'对话分块过大');
+  const parsed=uploadSchema.safeParse(req.body);
+  if(!parsed.success) throw new AppError(400,'不支持的归因数据');
+  res.json(success(await upload(idSchema.parse(req.params.id),res.locals.focusDevice,parsed.data)));
+});
 export default routes;
