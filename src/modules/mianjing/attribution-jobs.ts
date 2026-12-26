@@ -40,6 +40,10 @@ type Device = { id: string; userId: number; secretHash: string };
 const jobs = prisma.mianjingAttributionJob;
 const stale = () => new AppError(409, '本轮状态已变化，请重试');
 const expiry = (ms: number) => new Date(Date.now() + ms);
+// Keep the entire fallback chain below the evidence proxy (100s) and Mac (110s).
+const batchBudgetMs = 85_000;
+const attemptBudgetMs = 40_000;
+const modelBudgetMs = 120_000;
 // Expired entries are inaccessible immediately, including when a client disappears.
 const cleanup = setInterval(
   () => void jobs.deleteMany({ where: { expiresAt: { lt: expiry(-10000) } } }).catch(() => {}),
@@ -236,7 +240,7 @@ async function classify(
       throw stale();
     const remaining = until - Date.now();
     if (remaining < 100) throw new ModelFailure('model_timeout');
-    const signal = AbortSignal.timeout(Math.min(remaining, 15000));
+    const signal = AbortSignal.timeout(Math.min(remaining, attemptBudgetMs));
     try {
       const output = await complete(
         row,
@@ -262,12 +266,13 @@ async function classify(
 class ModelFailure extends Error {}
 
 export async function upload(id: string, d: Device, body: z.infer<typeof uploadSchema>) {
+  const batchDeadline = Date.now() + batchBudgetMs;
   const { ticket, grant, events, last } = body;
   const filter = { ...valid(id, d, grant), ticket, status: { in: ['reading', 'preparing'] } };
   const job = await jobs.findFirst({ where: filter });
   if (!job) throw stale();
   // Only the first accepted batch starts the model budget. Retries cannot extend it.
-  const expiresAt = job.result == null ? expiry(120000) : job.expiresAt;
+  const expiresAt = job.result == null ? expiry(modelBudgetMs) : job.expiresAt;
   const started = await jobs.updateMany({
     where: filter, data: { status: 'processing', ticket: null, expiresAt },
   });
@@ -290,7 +295,7 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
     )
       throw new Error();
     if (events.some((e) => e.role === 'user'))
-      await classify(id, d, grant, plan, events, state, +expiresAt);
+      await classify(id, d, grant, plan, events, state, Math.min(batchDeadline, +expiresAt));
     if (!last) {
       const next = randomUUID();
       if (

@@ -1114,9 +1114,32 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       expect(done.result).toMatchObject({fallback:true,used:['demo2'],direct:300000});
       expect(JSON.stringify(done)).not.toContain('synthetic private');
       expect(await db.mianjingFocusRecord.count()).toBe(0);
+      // First batch succeeds. Both providers time out on the second batch.
+      const retryId = await createJob(2, { ...query, requestId: randomUUID() });
+      const retryJob = await claim();
+      expect(retryJob.id).toBe(retryId);
+      const path = base + '/device/' + retryId + '/evidence';
+      const firstBatch = await request('POST', path, { ...evidence, ticket: retryJob.ticket, last: false }, token);
+      expect(firstBatch.body.data.ticket).toEqual(expect.any(String));
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const clock = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+        ms === 40_000 ? AbortSignal.abort() : timeout(ms),
+      );
+      try {
+        mock.mockImplementationOnce(async (_row, _prompt, _input, signal) => signal.throwIfAborted())
+          .mockImplementationOnce(async (_row, _prompt, _input, signal) => signal.throwIfAborted());
+        const secondBatch = await request('POST', path, { ...evidence, ticket: firstBatch.body.data.ticket }, token);
+        expect(secondBatch.status).toBe(200);
+        expect(clock.mock.calls.filter(([ms]) => ms === 40_000)).toHaveLength(2);
+        const failed = await request('GET', base + '/' + retryJob.id);
+        expect(failed.body.data).toEqual({ status: 'model_timeout', result: null });
+        expect(await db.mianjingFocusRecord.count()).toBe(0);
+      } finally {
+        clock.mockRestore();
+      }
       await request('DELETE','/focus-devices/'+deviceId+'/attribution');
       expect((await request('POST', reportPath, report, token)).status).toBe(403);
-      expect((await request('GET',base+'/'+jobId)).status).toBe(410);
+      expect((await request('GET',base+'/'+retryId)).status).toBe(410);
       expect((await request('GET','/focus-session',undefined,token)).status).toBe(200);
       const saved=(await request('POST','/focus-session/actions',{action:'save',roundId,revision:0,
         shares:[60,40],elapsedMs:7200000,fromMs,toMs})).body.data.record;

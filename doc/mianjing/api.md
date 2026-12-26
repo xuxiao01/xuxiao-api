@@ -349,6 +349,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
 - POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
 - Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
+- 每次模型调用最多等待 40 秒，同一分块的主备模型合计最多 85 秒，所有分块仍共用 120 秒的模型处理时间。仅 evidence 上传接口将网关读取超时放宽到 100 秒，Mac 的请求超时为 110 秒。任一分块失败均不回填部分比例。
 - PUT /focus-project-links/:ref 提交 taskId 记住匹配，DELETE 清除。本轮无权重时不覆盖草稿。只有 POST /focus-session/actions 的 save 才写入记录，fromMs 和 toMs 需同时出现，响应 corrected 为真表示已校正。
 
 示例配置与分析请求使用占位符，任务顺序与快照及补选顺序一致。
