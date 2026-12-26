@@ -243,3 +243,29 @@ describe('按用户行为估算注意力', () => {
     expect(r.shared).toBeGreaterThan(13 * minute);
   });
 });
+
+it('同会话配对，压缩回复不会丢失长回答阅读权重', () => {
+  const full: Event[] = [
+    event(1, '复习简历'),
+    { ...event(2, '答'.repeat(2000)), role: 'assistant' },
+    event(10, '继续复习简历'),
+  ];
+  const compact: Event[] = [
+    full[0],
+    { ...full[1], text: '答'.repeat(100), replyChars: 2000 },
+    full[2],
+  ];
+  const model = (list: Event[]) => JSON.parse(v2Input(list, tasks, [], new Map())).events;
+  expect(model(compact)).toEqual(model(full));
+  const rows = model([full[0], event(1.5, '开发产品', 'b'), full[1], full[2]]);
+  expect(rows.map((e: { i: number }) => e.i)).toEqual([0, 1, 3]);
+  expect(rows[0].reply).toEqual({ at: 2 * minute, text: '答'.repeat(100), chars: 2000 });
+  expect(rows[1].reply).toBeUndefined();
+  const output = JSON.stringify([0, 2].map((i) => ({ i, task: 0, kind: 'learn', change: false })));
+  const read = (list: Event[]) => parseV2(list, tasks, output, [], new Map());
+  expect(read(compact)[0].answerChars).toBe(2000);
+  expect(read(compact)).toEqual(read(full));
+  expect(estimate(read(compact), [[0, 12 * minute]], ['interview'])).toEqual(
+    estimate(read(full), [[0, 12 * minute]], ['interview']),
+  );
+});

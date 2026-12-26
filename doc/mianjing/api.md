@@ -347,9 +347,16 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - 两个接口均需管理员身份。请求体传 baseUrl 和临时 key，或传 baseUrl 和已启用、已授权的本人配置 id。保存的密钥仅能用于原地址。两种操作都不写配置、不读取对话、不自动切换备用模型。上游错误不会原样返回。
 - GET /ai/configs 返回按优先级排序的配置和尾号。POST /ai/configs 新增，PATCH /ai/configs/:id 修改（原地址不变时可省略 key），DELETE 删除。更换地址需新密钥和接收方确认。PUT /ai/configs/order 提交完整的 ids 数组。POST /ai/configs/:id/test 使用固定测试消息，返回 ms。
 - Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
-- POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
+- 兼容模式（未传 background）下，POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
 - Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
-- 每次模型调用最多等待 40 秒，同一分块的主备模型合计最多 85 秒，所有分块仍共用 120 秒的模型处理时间。仅 evidence 上传接口将网关读取超时放宽到 100 秒，Mac 的请求超时为 110 秒。任一分块失败均不回填部分比例。
+- 兼容模式下，每次模型调用最多等待 40 秒，同一分块的主备模型合计最多 85 秒，所有分块仍共用 120 秒的模型处理时间。仅 evidence 上传接口将网关读取超时放宽到 100 秒，Mac 的请求超时为 110 秒。任一分块失败均不回填部分比例。
+- 后台模式在原 POST /focus-attributions 请求中加上 `"version":2,"background":true`。返回 202 和 jobId。领取及索引准备时间沿用兼容模式。第一块有效证据提交后开始计时，上传接口只确认接收，分析在服务端继续。单轮最多 8 分钟、24 次模型调用，每批首次尝试加最多 3 次重试。先处理各批首次尝试，再补算失败部分。
+- GET /focus-session 的网页响应带 attribution 摘要，未分析时为 null。GET /focus-attributions/:id 查询详情，status 依次为 waiting、preparing、reading、processing，结束为 done、partial 或 failed。progress 包含 completed、total、calls、deadline、ranges 等。partial 有建议时返回 result 且 auto 为 false。关闭弹窗不取消，显式 DELETE 才停止。结果在首次结束后最多保留 24 小时，补算不续期。保存、放弃或撤销授权清理结果。
+- canRetry 为 true 时，POST /focus-attributions/:id/retry 提交当前 run 和新 UUID，例如 `{"run":1,"requestId":"85daa303-fb1c-4ae1-bdc9-69b067284390"}`。返回 202 和原 jobId。网络重发沿用同一 requestId。补算沿用单轮限额并保留已完成批次，轮次或授权不匹配时返回 409。
+- Mac 1.5 在 claim 传 `"selective":true`。服务端确认 selective 后，首次上传的第一块附 manifest，补算按 retryKeys 在本机筛选。Mac 1.4 可按原范围重新上传，由服务端排除已完成的对话。后台模式复用现有 result JSON，仅暂存结构化进度和结果。对话正文只在单个 Node 进程的内存中处理，部署需保持单进程。重启后可从已完成批次恢复，其余证据需重新从 Mac 获取。
+- Mac 1.5 build 7 及以上支持精简上传。后台 V2 任务的 POST /focus-attributions/device/claim 请求示例为 `{"grant":"0f1d5a6e-7fc1-4543-b2da-2a72b7c7340e","selective":true,"compact":true}`。仅在响应确认 compact 时使用此格式，同一任务补算沿用首次协商的格式。
+- 每条用户提问可带一条同会话、同项目的回答摘录，按时间先后传输。提问在本机脱敏，超过 4000 个 Unicode 码点时留前 3000 和后 1000 个。回答事件保留原 at 和脱敏后的非空白长度 replyChars（UTF-16 单元数），如 `"role":"assistant","text":"建议先写清楚目标","replyChars":2000`。回答 text 最多 100 个 Unicode 码点。计算 turnKey 时，在带 replyChars 的事件行末加上冒号和十进制字数。示例测试可执行 `pnpm test:mianjing` 和配置独立测试库后的 `pnpm test:mianjing:integration`。
+- 模型接收按会话配对的提问、可选回答摘要和任务线索。服务器依据时间戳、连续性和阅读长度分配时间。精简模式优先合并到单次请求，单批最多 48 轮，仍受 90,000 字节等预算约束。超过 10 轮的合并请求遇到超时、无效输出或内容过大时，按最多 10 轮拆分重试，继承已使用次数。无法判断归属时保留现有低置信度提示，不自动要求上传回答全文。
 - 归因 V2 需要增量迁移 20261226010000_focus_intent。发布前检查 /health 返回 focus-ai-v2，旧版客户端仍可使用 V1。
 - GET /focus-project-links 仅返回当前管理员的 projects（projectRef、taskId）和 threads（thread、taskId）。V2 分析片段返回 project、thread 和可选的 mapping（thread 会话例外、project 项目默认、purpose 工作目的、note 任务说明）。手动设置会话用途优先于项目默认，明确切换工作目的后按新分段计算。
 - PUT /focus-project-links/threads/:ref 提交 taskId，首次创建还需分析返回的 receipt 和对应 roundId。DELETE 清除例外并回退到项目默认或自动判断。映射立即保存，独立于分配草稿和撤销操作。只能选本人待办子任务或独立任务。浏览器按账号保留最近 200 个会话的来源标识、显示名、时间及校验凭据，不缓存聊天正文。

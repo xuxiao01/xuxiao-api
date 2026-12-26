@@ -1,3 +1,4 @@
+import { expire, present, retry } from './attribution-worker';
 import { randomUUID } from 'node:crypto';
 import { Router, type IRouter, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -20,12 +21,15 @@ import { threadReceipt } from './thread-receipt';
 import { projectRef } from './focus-attribution';
 
 const routes: IRouter = Router();
-const limit = rateLimit({
-  windowMs: 60000,
-  limit: 10,
-  keyGenerator: (req) => String(req.user!.userId),
-  message: fail('请求频繁，请稍后再试'),
-});
+const modelLimit = () =>
+  rateLimit({
+    windowMs: 60000,
+    limit: 10,
+    keyGenerator: (req) => String(req.user!.userId),
+    message: fail('请求频繁，请稍后再试'),
+  });
+const limit = modelLimit();
+const retryLimit = modelLimit();
 routes.use(['/ai', '/focus-attributions', '/focus-project-links'], (_req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
@@ -170,13 +174,26 @@ routes.post('/focus-attributions', limit, async (req, res) => {
   const jobId = await createJob(req.user!.userId, submitSchema.parse(req.body));
   res.status(202).json(success({ jobId }));
 });
+routes.post('/focus-attributions/:id/retry', retryLimit, async (req, res) => {
+  const { run, requestId } = z
+    .object({ run: z.number().int().positive(), requestId: idSchema })
+    .strict()
+    .parse(req.body);
+  const jobId = idSchema.parse(req.params.id);
+  await retry(req.user!.userId, jobId, run, requestId);
+  res.status(202).json(success({ jobId }));
+});
 routes.get('/focus-attributions/:id', async (req, res) => {
   const userId = req.user!.userId,
     id = idSchema.parse(req.params.id);
-  const job = await prisma.mianjingAttributionJob.findFirst({
-    where: { id, userId },
-    select: { status: true, result: true, expiresAt: true },
-  });
+  let job = await prisma.mianjingAttributionJob.findFirst({ where: { id, userId } });
+  if (job && +job.expiresAt <= Date.now() && present(job, false)) {
+    await expire(job);
+    job = await prisma.mianjingAttributionJob.findFirst({
+      where: { id, userId, expiresAt: { gt: new Date() } },
+    });
+    if (!job) throw new AppError(410, '分析结果已过期，请重新分析');
+  }
   if (!job) throw new AppError(410, '分析已取消或授权已撤销，请检查 Mac 授权后重试');
   if (+job.expiresAt <= Date.now()) {
     const reason =
@@ -189,7 +206,11 @@ routes.get('/focus-attributions/:id', async (req, res) => {
             : '读取或传输超时，请重试';
     throw new AppError(410, reason);
   }
-  res.json(success({ status: job.status, result: job.status === 'done' ? job.result : null }));
+  res.json(
+    success(
+      present(job) ?? { status: job.status, result: job.status === 'done' ? job.result : null },
+    ),
+  );
 });
 routes.delete('/focus-attributions/:id', async (req, res) => {
   await stopJob(req.user!.userId, idSchema.parse(req.params.id));

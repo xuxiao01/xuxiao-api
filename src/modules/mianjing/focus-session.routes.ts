@@ -1,3 +1,4 @@
+import { present } from './attribution-worker';
 import { heartbeat, queueWorkspace, workspaceCommand } from './workspace';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma';
@@ -43,7 +44,11 @@ routes.get('/focus-session', authenticateFocus, async (req, res) => {
       status: { in: ['waiting', 'preparing', 'reading', 'processing'] }, expiresAt: { gt: new Date() } },
     select: { id: true, status: true },
   });
-  res.json(success({ ...session, ...(d?.aiGrant && {
+  const webJob = !d && session.pending && await prisma.mianjingAttributionJob.findFirst({
+    where: { userId: req.user!.userId, roundId: session.pending.id, revision: session.revision,
+      expiresAt: { gt: new Date() } },
+  });
+  res.json(success({ ...session, ...(!d && { attribution: webJob ? present(webJob,false) : null }), ...(d?.aiGrant && {
     aiGrant: d.aiGrant, aiWaiting: job?.status === 'waiting', aiJobId: job?.id ?? null,
     workspaceVersion: 1, workspaceCommand: workspaceCommand(d),
   }) }));
@@ -116,7 +121,7 @@ routes.delete('/focus-attributions/device/grant',async(_req,res)=>{
 routes.post('/focus-attributions/device/claim',async(req,res)=>{
   const expectedId = idSchema.optional().parse(req.body.jobId);
   res.json(success(await claim(
-    res.locals.focusDevice, idSchema.parse(req.body.grant), req.body.indexed === true, expectedId,
+    res.locals.focusDevice, idSchema.parse(req.body.grant), req.body.indexed === true, expectedId, req.body.selective === true, req.body.compact === true,
   )));
 });
 routes.post('/focus-attributions/device/:id/evidence',async(req,res)=>{

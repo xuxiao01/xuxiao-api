@@ -165,7 +165,15 @@ async function providerRequest(c: ProviderCredential, signal: AbortSignal, body?
       (res) => {
         if (res.statusCode !== 200 || res.socket.remoteAddress !== ips[0].address) {
           res.destroy();
-          reject(providerError(res.statusCode, listing));
+          const raw = res.headers['retry-after'];
+          const retryAfter =
+            raw && /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw || '') - Date.now();
+          reject(
+            Object.assign(providerError(res.statusCode, listing), {
+              providerStatus: res.statusCode,
+              retryAfter: Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0,
+            }),
+          );
           return;
         }
         let data = '';

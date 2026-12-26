@@ -1,4 +1,7 @@
-import { attachReplies, estimate, parseV2, v2Input, v2Prompt } from './attribution-v2';
+import { prepareInput } from './attribution-input';
+import { initial, missing, type Progress } from './attribution-batches';
+import { receive, interrupt, recover, activeStatuses } from './attribution-worker';
+import { attachReplies, estimate, v2Prompt } from './attribution-v2';
 import { threadReceipt } from './thread-receipt';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -9,7 +12,6 @@ import { reviewTasks, validRange } from './focus-session.service';
 import {
   activeSpans,
   eventSchema,
-  parseHits,
   summarize,
   instruction,
   type Plan,
@@ -22,6 +24,7 @@ import { complete } from './ai-provider';
 export const submitSchema = z
   .object({
     version: z.literal(2).optional(),
+    background: z.literal(true).optional(),
     deviceId: idSchema,
     requestId: idSchema,
     roundId: idSchema,
@@ -48,10 +51,7 @@ const batchBudgetMs = 85_000;
 const attemptBudgetMs = 40_000;
 const modelBudgetMs = 120_000;
 // Expired entries are inaccessible immediately, including when a client disappears.
-const cleanup = setInterval(
-  () => void jobs.deleteMany({ where: { expiresAt: { lt: expiry(-10000) } } }).catch(() => {}),
-  60000,
-);
+const cleanup = setInterval(() => void recover().catch(() => {}), 10000);
 cleanup.unref();
 
 export async function createJob(userId: number, data: z.infer<typeof submitSchema>) {
@@ -144,6 +144,8 @@ export async function createJob(userId: number, data: z.infer<typeof submitSchem
     const table = tx.mianjingAttributionJob;
     const prior = await table.findUnique({ where: { roundId } });
     if (prior?.requestId === requestId && prior.expiresAt > new Date()) return prior.id;
+    if (prior && prior.expiresAt > new Date() && activeStatuses.includes(prior.status))
+      throw new AppError(409, '本轮已有分析任务，请查看进度');
     if (prior) await table.deleteMany({ where: { userId, roundId } });
     return (
       await table.create({
@@ -154,6 +156,7 @@ export async function createJob(userId: number, data: z.infer<typeof submitSchem
           revision,
           requestId,
           grant: device.aiGrant,
+          ...(v2 && data.background && { result: initial() }),
           status: 'waiting',
           expiresAt: expiry(15000),
           snapshot,
@@ -164,7 +167,7 @@ export async function createJob(userId: number, data: z.infer<typeof submitSchem
 }
 
 export async function stopJob(userId: number, id: string) {
-  await jobs.deleteMany({ where: { id, userId } });
+  if ((await jobs.deleteMany({ where: { id, userId } })).count) interrupt(id);
 }
 export async function grantDevice(userId: number, id: string, grant: string | null) {
   return write(userId, async (tx) => {
@@ -177,7 +180,14 @@ export async function grantDevice(userId: number, id: string, grant: string | nu
     return { grant };
   });
 }
-export async function claim(d: Device, grant: string, indexed = false, expectedId?: string) {
+export async function claim(
+  d: Device,
+  grant: string,
+  indexed = false,
+  expectedId?: string,
+  selective = false,
+  compact = false,
+) {
   const job = await jobs.findFirst({
     where: {
       ...(expectedId && { id: expectedId }),
@@ -199,13 +209,31 @@ export async function claim(d: Device, grant: string, indexed = false, expectedI
     await jobs.deleteMany({ where: { id: job.id } });
     return null;
   }
+  const progress = job.result as Progress | null;
+  if (progress?.run && progress.run > 1 && progress.selective && !selective)
+    throw new AppError(409, '请使用 Mac 1.5 补算');
+  // Keep the same wire format through retries: the turn hashes depend on it.
+  const useCompact = progress?.run
+    ? (progress.compact ?? (progress.run === 1 && compact && selective))
+    : false;
+  if (useCompact && !compact) throw new AppError(409, '请使用支持精简对话的 Mac 客户端补算');
   const ticket = randomUUID();
   const changed = await jobs.updateMany({
-    where: { id: job.id, status: 'waiting', expiresAt: { gt: new Date() } },
+    where: {
+      id: job.id,
+      requestId: job.requestId,
+      status: 'waiting',
+      expiresAt: { gt: new Date() },
+    },
     data: {
       status: indexed ? 'preparing' : 'reading',
       ticket,
-      expiresAt: expiry(indexed ? 300000 : 120000),
+      ...(progress?.run && {
+        result: { ...progress, compact: useCompact, selective: progress.selective ?? selective },
+      }),
+      expiresAt: new Date(
+        Math.min(progress?.keepUntil ?? Infinity, +expiry(indexed ? 300000 : 120000)),
+      ),
     },
   });
   if (!changed.count) return null;
@@ -215,6 +243,12 @@ export async function claim(d: Device, grant: string, indexed = false, expectedI
     roundId: job.roundId,
     revision: job.revision,
     version: plan.version,
+    ...(useCompact && { compact: true }),
+    ...(progress?.run &&
+      (progress.selective ?? selective) && {
+        selective: true,
+        ...(progress.run > 1 && { retryKeys: missing(progress) }),
+      }),
     spans: plan.spans,
     fromMs: plan.fromMs,
     toMs: plan.toMs,
@@ -226,6 +260,10 @@ export const uploadSchema = z
     ticket: idSchema,
     grant: idSchema,
     last: z.boolean(),
+    manifest: z
+      .array(z.string().regex(/^[a-f0-9]{64}$/))
+      .max(4000)
+      .optional(),
     events: z.array(eventSchema).max(1500),
     failed: z.boolean().optional(),
   })
@@ -255,46 +293,7 @@ async function classify(
   state: PartialResult,
   until: number,
 ) {
-  const memory = new Map<string, string>();
-  if (plan.version === 2) {
-    const rows = await prisma.mianjingThreadLink.findMany({
-      where: {
-        userId: d.userId,
-        thread: { in: events.map((e) => e.thread) },
-        taskId: { in: plan.tasks.map((t) => t.id) },
-      },
-    });
-    for (const row of rows) memory.set(row.thread, row.taskId);
-  }
-  const links = await prisma.mianjingProjectLink.findMany({
-    where: {
-      userId: d.userId,
-      projectRef: { in: events.map((e) => e.project) },
-      taskId: { in: plan.tasks.map((t) => t.id) },
-    },
-  });
-  const projectDefaults = new Map(links.map((l) => [l.projectRef, l.taskId]));
-  const hints = new Map(
-    links.map((l) => [l.projectRef, plan.tasks.findIndex((t) => t.id === l.taskId)]),
-  );
-  const tasks = plan.tasks.map(({ title, parentTask }) =>
-    [parentTask?.title, title].filter(Boolean).join(' / '),
-  );
-  const input =
-    plan.version === 2
-      ? v2Input(events, plan.tasks, state.hits, memory, projectDefaults)
-      : JSON.stringify({
-          tasks,
-          events: events.map(({ at, thread, project, label, role, text }, i) => ({
-            i,
-            at,
-            thread: thread.slice(0, 12),
-            label,
-            role,
-            text,
-            hint: hints.get(project),
-          })),
-        });
+  const { input, parse } = await prepareInput(d, plan, events, state);
   if (Buffer.byteLength(input) > 160000) throw new Error();
   let failure = 'failed';
   for (const [index, config] of plan.configs.entries()) {
@@ -319,10 +318,7 @@ async function classify(
         input,
         signal,
       );
-      const hits =
-        plan.version === 2
-          ? parseV2(events, plan.tasks, output, state.hits, memory, projectDefaults)
-          : parseHits(events, plan.tasks, output);
+      const hits = parse(output);
       state.hits.push(...hits);
       if (!state.used.includes(row.model)) state.used.push(row.model);
       state.fallback ||= index > 0;
@@ -342,6 +338,8 @@ class ModelFailure extends Error {}
 export async function upload(id: string, d: Device, body: z.infer<typeof uploadSchema>) {
   const batchDeadline = Date.now() + batchBudgetMs;
   const { ticket, grant, events, last } = body;
+  const current = await jobs.findFirst({ where: valid(id, d, grant) });
+  if (current && (current.result as Progress | null)?.run) return receive(current, d, body);
   const filter = { ...valid(id, d, grant), ticket, status: { in: ['reading', 'preparing'] } };
   const job = await jobs.findFirst({ where: filter });
   if (!job) throw stale();

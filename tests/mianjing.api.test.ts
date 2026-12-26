@@ -1150,6 +1150,140 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     } finally { mock.mockRestore(); }
   });
 
+  it('后台归因按片段补算，重放回执和重复点击不重复计费', async () => {
+    const provider=loadBuilt('../dist/modules/mianjing/ai-provider');
+    const {turnKey}=loadBuilt('../dist/modules/mianjing/attribution-batches');
+    const seen:number[]=[];
+    let fail=true;
+    const mock=vi.spyOn(provider,'complete').mockImplementation(async(_row,_prompt,input)=>{
+      const {events}=JSON.parse(String(input));
+      seen.push(events[0].at);
+      if(fail && events[0].text==='sample 0') throw Object.assign(new Error(),{code:'ETIMEDOUT'});
+      return JSON.stringify(events.map(({i}: {i:number})=>({i,task:0,kind:'build',change:false})));
+    });
+    try {
+      const first = (await request('POST','/focus-tasks',{title:'产品'})).body.data;
+      const parent = (await request('POST','/focus-tasks',{title:'求职'})).body.data;
+      const target = (await request('POST','/focus-tasks',{title:'简历',parentId:parent.id})).body.data;
+      expect((await request('PATCH','/focus-tasks/'+target.id,{attributionNote:'复习技术细节'})).body.data.attributionNote).toBe('复习技术细节');
+      const other = await db.mianjingFocusTask.create({data:{userId:1,title:'不可见'}});
+      await request('POST','/ai/configs',{name:'test',key:'example-only-abcdef',enabled:true,approved:true,model:'test',baseUrl:'https://example.invalid/v1'});
+      const verifier=randomBytes(32).toString('base64url');
+      await request('POST','/focus-devices/authorize',{challenge:createHash('sha256').update(verifier).digest('base64url')});
+      const token=(await request('POST','/focus-devices/exchange',{verifier},null)).body.data.token;
+      const deviceId=(await request('GET','/focus-devices')).body.data[0].id;
+      const base='/focus-attributions';
+      const {grant}=(await request('POST',base+'/device/grant',{},token)).body.data;
+      const roundId=randomUUID(),toMs=Date.now(),fromMs=toMs-10740000;
+      await db.mianjingFocusSession.create({data:{userId:2,roundId,openedAt:new Date(fromMs),endedAt:new Date(toMs),elapsedMs:10740000n,taskSnapshot:{items:[{id:first.id,title:first.title}]},spans:[[fromMs,toMs]]}});
+      const query={background:true,version:2,deviceId,requestId:randomUUID(),roundId,revision:0,draftVersion:'test',fromMs,toMs,elapsedMs:10740000,shares:[{id:first.id,percent:100,locked:false}]};
+      const {createJob,submitSchema}=loadBuilt('../dist/modules/mianjing/attribution-jobs');
+      const jobId=await createJob(2,submitSchema.parse(query));
+
+      const url=base+'/'+jobId;
+      const claim=async()=> (await request('POST',base+'/device/claim',{grant,selective:true},token)).body.data;
+      const send=async(data:object)=>(await request('POST',base+'/device/'+jobId+'/evidence',{grant,...data},token));
+      const poll=async(status:string)=>{
+        let data;
+        for(let i=0;i<150;i++){
+          data=(await request('GET',url)).body.data;
+          if(data?.status===status)return data;
+          await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        throw Error('unexpected state '+data?.status);
+      };
+      const events=Array.from({length:45},(_,i)=>({thread:'a'.repeat(64),project:'b'.repeat(64),label:'same',role:'user',text:'sample '+i,at:fromMs+i*230000}));
+      const manifest=events.map(e=>turnKey([e]));
+      let {ticket}=await claim();
+      for(const [l,r] of [[0,29],[29,43],[43,45]]){
+        const body={ticket,...l===0&&{manifest},last:r===45,events:events.slice(l,r)};
+        const response=await send(body);
+        expect(response.status).toBe(200);
+        expect((await send(body)).body.data).toEqual(response.body.data);
+        ticket=response.body.data.ticket;
+      }
+      const partial=await poll('partial');
+      expect(partial.progress).toMatchObject({completed:4,total:5,calls:8});
+      expect(partial.result.auto).toBe(false);
+      expect((await request('GET','/focus-session')).body.data.attribution.status).toBe('partial');
+      expect(JSON.stringify(await db.mianjingAttributionJob.findFirst())).not.toContain('sample ');
+      fail=false;
+      const again=()=>request('POST',url+'/retry',{requestId:randomUUID(),run:1});
+      expect((await Promise.all([again(),again()])).map(r=>r.status)).toEqual([202,202]);
+      const next=await claim();
+      expect(next.retryKeys).toEqual(manifest.slice(0,10));
+      expect((await send({ticket:next.ticket,events:[events[11]],last:true})).status).toBe(409);
+      expect((await send({ticket:next.ticket,events:events.slice(0,10),last:true})).status).toBe(200);
+      const full=await poll('done');
+      expect(full.progress).toMatchObject({completed:5,calls:1,run:2});
+      expect(full.result.total).toBe(10740000);
+      expect(full.result.interactions).toBe(45);
+      expect(full.expiresAt).toEqual(partial.expiresAt);
+      expect(seen.slice(8)).toEqual([fromMs]);
+      expect(await db.mianjingFocusRecord.count()).toBe(0);
+      expect((await request('DELETE',url)).status).toBe(200);
+      expect((await request('GET',url)).status).toBe(410);
+      // Compact Mac: original answer lengths survive, 45 questions fit a single model call.
+      const compactId=await createJob(2,submitSchema.parse({...query,requestId:randomUUID()}));
+      const compactClaim=(await request('POST',base+'/device/claim',{grant,selective:true,compact:true},token)).body.data;
+      expect(compactClaim.compact).toBe(true);
+      const pairs=events.map(e=>[e,{...e,role:'assistant',text:'答'.repeat(100),at:e.at+1000,replyChars:2000}]);
+      const compactUpload=(events:unknown[])=>request('POST',base+'/device/'+compactId+'/evidence',{
+        ticket:compactClaim.ticket,grant,last:true,events,manifest:pairs.map(t=>turnKey(t)),
+      },token);
+      expect((await compactUpload([events[0],{...pairs[0][1],text:'答'.repeat(101)}])).status).toBe(409);
+      const priorCalls=seen.length;
+      expect((await compactUpload(pairs.flat())).status).toBe(200);
+      await vi.waitFor(async()=>{
+        const check=(await request('GET',base+'/'+compactId)).body.data;
+        expect(check.status).toBe('done');
+        expect(check.progress).toMatchObject({completed:1,total:1,calls:1});
+        expect(check.result.interactions).toBe(45);
+      },{timeout:3000});
+      expect(seen.length-priorCalls).toBe(1);
+      const rows=JSON.parse(String(mock.mock.calls.at(-1)![2])).events;
+      expect(rows).toHaveLength(45);
+      expect(rows[0].reply).toEqual({text:'答'.repeat(100),at:fromMs+1000,chars:2000});
+      expect(JSON.stringify(await db.mianjingAttributionJob.findFirst())).not.toContain('答'.repeat(10));
+      expect((await request('DELETE',base+'/'+compactId)).status).toBe(200);
+
+      // Legacy clients have no manifest. A dropped transfer must not look complete.
+      const legacy=await createJob(2,submitSchema.parse({...query,requestId:randomUUID()}));
+      const oldClaim=(await request('POST',base+'/device/claim',{grant},token)).body.data;
+      expect(oldClaim.selective).toBeUndefined();
+      const legacyUrl=base+'/'+legacy;
+      const uploadOld=(ticket:string,events:unknown[],last:boolean)=>request('POST',base+'/device/'+legacy+'/evidence',
+        {ticket,grant,last,events},token);
+      expect((await uploadOld(oldClaim.ticket,events.slice(0,15),false)).status).toBe(200);
+      const worker=loadBuilt('../dist/modules/mianjing/attribution-worker');
+      worker.interrupt(legacy);
+      await worker.recover();
+      const interrupted=(await request('GET',legacyUrl)).body.data;
+      expect(interrupted.status).toBe('failed');
+      expect(interrupted.progress.incompleteUpload).toBe(true);
+      expect(interrupted.canRetry).toBe(true);
+      expect((await request('POST',legacyUrl+'/retry',{run:1,requestId:randomUUID()})).status).toBe(202);
+      const oldRetry=(await request('POST',base+'/device/claim',{grant},token)).body.data;
+      let oldTicket=oldRetry.ticket;
+      for(let i=0;i<45;i+=15){
+        const res=await uploadOld(oldTicket,events.slice(i,i+15),i===30);
+        expect(res.status).toBe(200);
+        oldTicket=res.body.data.ticket;
+      }
+      await vi.waitFor(async()=>{
+        const check=(await request('GET',legacyUrl)).body.data;
+        expect(check.status).toBe('done');
+        expect(check.result.projects).toEqual(full.result.projects);
+      },{timeout:3000});
+      await db.mianjingAttributionJob.update({where:{id:legacy},data:{expiresAt:new Date(Date.now()-1)}});
+      expect((await request('GET',legacyUrl)).status).toBe(410);
+      expect((await request('POST',legacyUrl+'/retry',{run:2,requestId:randomUUID()})).status).toBe(409);
+      await worker.recover();
+      expect(await db.mianjingAttributionJob.count()).toBe(0);
+
+    } finally {mock.mockRestore()}
+  },20000);
+
   it('V2 单任务识别跨组遗漏，保存前不记忆，按账号校验纠正与新增任务', async () => {
     const provider = loadBuilt('../dist/modules/mianjing/ai-provider');
     const mock = vi.spyOn(provider,'complete')

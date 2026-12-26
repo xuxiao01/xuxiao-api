@@ -11,12 +11,13 @@ export const eventSchema = z
     threadTitle: z.string().max(160).optional(),
     role: z.enum(['user', 'assistant']),
     text: z.string().min(1).max(32000),
+    replyChars: z.number().int().positive().max(128000).optional(),
   })
   .strict();
 export type Event = z.infer<typeof eventSchema>;
 export type Span = [number, number];
 export type Task = { id: string; title: string; note?: string; parentTask?: { id?: string; title: string } };
-export type Hit = Omit<Event, 'text' | 'role'> & { task: string | null; reading: boolean };
+export type Hit = Omit<Event, 'text' | 'role' | 'replyChars'> & { task: string | null; reading: boolean };
 export type Plan = {
   version?: 2;
   selected?: string[];
