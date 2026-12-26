@@ -8,15 +8,18 @@ export const eventSchema = z
     project: projectRef,
     label: z.string().max(100),
     thread: projectRef,
+    threadTitle: z.string().max(160).optional(),
     role: z.enum(['user', 'assistant']),
     text: z.string().min(1).max(32000),
   })
   .strict();
 export type Event = z.infer<typeof eventSchema>;
 export type Span = [number, number];
-export type Task = { id: string; title: string; parentTask?: { title: string } };
+export type Task = { id: string; title: string; note?: string; parentTask?: { id?: string; title: string } };
 export type Hit = Omit<Event, 'text' | 'role'> & { task: string | null; reading: boolean };
 export type Plan = {
+  version?: 2;
+  selected?: string[];
   tasks: Task[];
   spans: Span[];
   legacy: boolean;

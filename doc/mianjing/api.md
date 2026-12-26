@@ -350,6 +350,9 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
 - Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
 - 每次模型调用最多等待 40 秒，同一分块的主备模型合计最多 85 秒，所有分块仍共用 120 秒的模型处理时间。仅 evidence 上传接口将网关读取超时放宽到 100 秒，Mac 的请求超时为 110 秒。任一分块失败均不回填部分比例。
+- 归因 V2 需要增量迁移 20261226010000_focus_intent。发布前检查 /health 返回 focus-ai-v2，旧版客户端仍可使用 V1。
+- GET /focus-project-links 仅返回当前管理员的 projects（projectRef、taskId）和 threads（thread、taskId）。V2 分析片段返回 project、thread 和可选的 mapping（thread 会话例外、project 项目默认、purpose 工作目的、note 任务说明）。手动设置会话用途优先于项目默认，明确切换工作目的后按新分段计算。
+- PUT /focus-project-links/threads/:ref 提交 taskId，首次创建还需分析返回的 receipt 和对应 roundId。DELETE 清除例外并回退到项目默认或自动判断。映射立即保存，独立于分配草稿和撤销操作。只能选本人待办子任务或独立任务。浏览器按账号保留最近 200 个会话的来源标识、显示名、时间及校验凭据，不缓存聊天正文。
 - PUT /focus-project-links/:ref 提交 taskId 记住匹配，DELETE 清除。本轮无权重时不覆盖草稿。只有 POST /focus-session/actions 的 save 才写入记录，fromMs 和 toMs 需同时出现，响应 corrected 为真表示已校正。
 
 示例配置与分析请求使用占位符，任务顺序与快照及补选顺序一致。
@@ -376,3 +379,19 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - 网页用 `POST /focus-devices/:id/workspace` 提交 `{ "action": "initialize" }`。可选动作还有 add、pause、resume、rebuild 和 clear。客户端通过设备轮询中的 workspaceCommand 接收命令并回传编号。操作 20 秒内未领取可能失效。初始化及添加目录由 Mac 显式选择，清除需本机确认。成功提交仅表示已排队。
 - 状态及待处理操作使用单服务进程内存，重启会丢弃，等待设备重新上报。多副本部署前需改为共享短期存储。索引与聊天正文不会作为工作空间状态写入服务器数据库。
 - 分析失败状态增加 model_timeout、connection_error 和 provider_error。前端保留原草稿。检索权限仍与计时授权分离，旧客户端可以继续按次读取。
+
+### 专注归因 V2
+
+- 任务创建和编辑接受可选的 `attributionNote`，最多 300 个字符。提交空字符串可清空。分析候选包括本轮任务和至多 80 项当前账号未完成的其他叶任务。父任务说明随子任务提供。说明中不要填写凭据。
+- 网页向 `POST /mianjing/focus-attributions` 传 `version: 2`。单项传一项 100% 的 shares。设备领取后仅在 V2 上传可选的过滤后会话名称 `threadTitle`。旧设备可以省略，未指定版本的调用沿用 V1。设置 `MIANJING_ATTRIBUTION_V2=off` 可停用新版请求。
+- 模型只标注用户事件的目的、行为和转场。后端按有效区间处理阅读延续与重叠，返回毫秒字段 `direct`、`inferred`、`unmatched`、`shared`，以及分段 `segments`、建议加入的 `candidates` 和 `auto`。不同项目合并、对应依据不足、存在漏选、缺少两次实质交互、匹配覆盖低于 45% 或未匹配超过 10% 均只给建议。覆盖率不代表准确率。模型请求每次至多 78 秒，每批共 85 秒，V2 整轮模型预算 240 秒。
+- 跨组加入后使用原 save 接口，传 `crossGroup: true`、`additionalTaskIds` 和按 ID 标识的 `taskShares`。服务端重新校验归属、未完成状态和总和，并保留各行父任务。未加入时仍可直接保存原单任务。
+- 只有明确纠正并选择记住时，随 save 提交 `corrections: [{thread,taskId,receipt}]`。receipt 来自对应片段且绑定账号、本轮和会话。保存事务同时写入会话摘要和任务关系，删除任务级联清理。片段纠正不写目录映射，取消不写入。数据库迁移只新增可空说明列和关系表，不回填历史记录。
+
+#### V2 时间估算与建议核对
+
+同一有效时段、目录和会话内，连续消息相隔不超过 15 分钟、没有明确转场且至少两条实质发言指向同一任务时，允许补全行为相符的未分类段。发生补全时只预览。跨项目合并时核对各目录的用途。
+
+对可见回复后的学习追问，最多向后检查 30 分钟。按回复长度和复述信号估算阅读区间，每次最多 12 分钟。普通讨论的上下文最多延伸 5 分钟。短指令及确认打断延伸，模型执行时间不单独计入。并发活动共用时间，普通推断与直接交互或连续阅读重叠时权重减半。所有区间都在有效专注段内截断。
+
+分段新增可选字段 `studyMs`（推断的连续阅读毫秒数）、`instructions`（短指令和确认数）和 `recovered`（补回的消息数）。分段权重用于对未锁定的剩余比例做归一化，不代表实测分钟数。不保存回复正文。

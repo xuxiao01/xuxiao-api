@@ -1,3 +1,5 @@
+import { attachReplies, estimate, parseV2, v2Input, v2Prompt } from './attribution-v2';
+import { threadReceipt } from './thread-receipt';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma';
@@ -19,6 +21,7 @@ import { complete } from './ai-provider';
 
 export const submitSchema = z
   .object({
+    version: z.literal(2).optional(),
     deviceId: idSchema,
     requestId: idSchema,
     roundId: idSchema,
@@ -32,7 +35,7 @@ export const submitSchema = z
       .array(
         z.object({ id: idSchema, percent: z.number().int().min(0).max(100), locked: z.boolean() }),
       )
-      .min(2)
+      .min(1)
       .max(1000),
   })
   .strict();
@@ -61,12 +64,24 @@ export async function createJob(userId: number, data: z.infer<typeof submitSchem
     if (!session) throw stale();
     validRange(session, fromMs, toMs, elapsedMs);
     if (toMs - fromMs > 86400000) throw new AppError(400, '单轮分析最多 24 小时');
-    const tasks = (await reviewTasks(tx, session, data.additionalTaskIds)).items;
+    const v2 = data.version === 2;
+    if (v2 && process.env.MIANJING_ATTRIBUTION_V2 === 'off')
+      throw new AppError(409, '新版归因暂未开启');
+    const snapshotTasks = await reviewTasks(
+      tx,
+      session,
+      data.additionalTaskIds,
+      v2 && !!data.additionalTaskIds,
+    );
+    const tasks: Plan['tasks'] = snapshotTasks.items.map((row) => ({
+      ...row,
+      ...(v2 && snapshotTasks.parentTask && { parentTask: snapshotTasks.parentTask }),
+    }));
     if (
       tasks.length !== shares.length ||
       tasks.some((t, i) => shares[i].id !== t.id) ||
       shares.reduce((s, v) => s + v.percent, 0) !== 100 ||
-      shares.filter((v) => !v.locked).length < 2 ||
+      shares.filter((v) => !v.locked).length < (v2 ? 1 : 2) ||
       !shares.some((v) => !v.locked && v.percent)
     )
       throw new AppError(400, '请检查可分配的任务和比例');
@@ -82,7 +97,41 @@ export async function createJob(userId: number, data: z.infer<typeof submitSchem
     if (!configs.length) throw new AppError(400, '请在设置中启用已授权的模型');
     const spans = activeSpans(fromMs, toMs, +session.openedAt!, +session.endedAt!, session.spans);
     if (!spans.length) throw new AppError(400, '所选区间没有可分析的专注时间');
+    const selected = tasks.map((t) => t.id);
+    if (v2) {
+      const active = await tx.mianjingFocusTask.findMany({
+        where: {
+          userId,
+          completedAt: null,
+          OR: [
+            { parent: { userId, completedAt: null } },
+            { parentId: null, children: { none: { completedAt: null } } },
+          ],
+        },
+        select: {
+          id: true,
+          title: true,
+          attributionNote: true,
+          parent: { select: { id: true, title: true, attributionNote: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      });
+      const byId = new Map(tasks.map((t) => [t.id, t]));
+      for (const { id, title, attributionNote, parent } of active) {
+        const note = [parent?.attributionNote, attributionNote].filter(Boolean).join(' / ');
+        const existing = byId.get(id);
+        if (existing) existing.note = note;
+        else if (tasks.length < Math.min(selected.length + 80, 1000))
+          tasks.push({
+            id,
+            title,
+            note,
+            ...(parent && { parentTask: { id: parent.id, title: parent.title } }),
+          });
+      }
+    }
     const snapshot: Plan = {
+      ...(v2 && { version: 2 as const, selected }),
       tasks,
       configs,
       fromMs,
@@ -153,7 +202,11 @@ export async function claim(d: Device, grant: string, indexed = false, expectedI
   const ticket = randomUUID();
   const changed = await jobs.updateMany({
     where: { id: job.id, status: 'waiting', expiresAt: { gt: new Date() } },
-    data: { status: indexed ? 'preparing' : 'reading', ticket, expiresAt: expiry(indexed ? 300000 : 120000) },
+    data: {
+      status: indexed ? 'preparing' : 'reading',
+      ticket,
+      expiresAt: expiry(indexed ? 300000 : 120000),
+    },
   });
   if (!changed.count) return null;
   return {
@@ -161,6 +214,7 @@ export async function claim(d: Device, grant: string, indexed = false, expectedI
     ticket,
     roundId: job.roundId,
     revision: job.revision,
+    version: plan.version,
     spans: plan.spans,
     fromMs: plan.fromMs,
     toMs: plan.toMs,
@@ -201,6 +255,17 @@ async function classify(
   state: PartialResult,
   until: number,
 ) {
+  const memory = new Map<string, string>();
+  if (plan.version === 2) {
+    const rows = await prisma.mianjingThreadLink.findMany({
+      where: {
+        userId: d.userId,
+        thread: { in: events.map((e) => e.thread) },
+        taskId: { in: plan.tasks.map((t) => t.id) },
+      },
+    });
+    for (const row of rows) memory.set(row.thread, row.taskId);
+  }
   const links = await prisma.mianjingProjectLink.findMany({
     where: {
       userId: d.userId,
@@ -208,24 +273,28 @@ async function classify(
       taskId: { in: plan.tasks.map((t) => t.id) },
     },
   });
+  const projectDefaults = new Map(links.map((l) => [l.projectRef, l.taskId]));
   const hints = new Map(
     links.map((l) => [l.projectRef, plan.tasks.findIndex((t) => t.id === l.taskId)]),
   );
   const tasks = plan.tasks.map(({ title, parentTask }) =>
     [parentTask?.title, title].filter(Boolean).join(' / '),
   );
-  const input = JSON.stringify({
-    tasks,
-    events: events.map(({ at, thread, project, label, role, text }, i) => ({
-      i,
-      at,
-      thread: thread.slice(0, 12),
-      label,
-      role,
-      text,
-      hint: hints.get(project),
-    })),
-  });
+  const input =
+    plan.version === 2
+      ? v2Input(events, plan.tasks, state.hits, memory, projectDefaults)
+      : JSON.stringify({
+          tasks,
+          events: events.map(({ at, thread, project, label, role, text }, i) => ({
+            i,
+            at,
+            thread: thread.slice(0, 12),
+            label,
+            role,
+            text,
+            hint: hints.get(project),
+          })),
+        });
   if (Buffer.byteLength(input) > 160000) throw new Error();
   let failure = 'failed';
   for (const [index, config] of plan.configs.entries()) {
@@ -240,15 +309,20 @@ async function classify(
       throw stale();
     const remaining = until - Date.now();
     if (remaining < 100) throw new ModelFailure('model_timeout');
-    const signal = AbortSignal.timeout(Math.min(remaining, attemptBudgetMs));
+    const signal = AbortSignal.timeout(
+      Math.min(remaining, plan.version === 2 ? 78_000 : attemptBudgetMs),
+    );
     try {
       const output = await complete(
         row,
-        instruction,
+        plan.version === 2 ? v2Prompt : instruction,
         input,
         signal,
       );
-      const hits = parseHits(events, plan.tasks, output);
+      const hits =
+        plan.version === 2
+          ? parseV2(events, plan.tasks, output, state.hits, memory, projectDefaults)
+          : parseHits(events, plan.tasks, output);
       state.hits.push(...hits);
       if (!state.used.includes(row.model)) state.used.push(row.model);
       state.fallback ||= index > 0;
@@ -272,9 +346,13 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
   const job = await jobs.findFirst({ where: filter });
   if (!job) throw stale();
   // Only the first accepted batch starts the model budget. Retries cannot extend it.
-  const expiresAt = job.result == null ? expiry(modelBudgetMs) : job.expiresAt;
+  const expiresAt =
+    job.result == null
+      ? expiry((job.snapshot as Plan).version === 2 ? 240_000 : modelBudgetMs)
+      : job.expiresAt;
   const started = await jobs.updateMany({
-    where: filter, data: { status: 'processing', ticket: null, expiresAt },
+    where: filter,
+    data: { status: 'processing', ticket: null, expiresAt },
   });
   if (!started.count) throw stale();
   const plan = job.snapshot as Plan;
@@ -296,6 +374,7 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
       throw new Error();
     if (events.some((e) => e.role === 'user'))
       await classify(id, d, grant, plan, events, state, Math.min(batchDeadline, +expiresAt));
+    else if (plan.version === 2) attachReplies(state.hits, events);
     if (!last) {
       const next = randomUUID();
       if (
@@ -306,8 +385,25 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
         throw stale();
       return { ticket: next };
     }
+    const analysis =
+      plan.version === 2 ? estimate(state.hits, plan.spans, plan.selected!) : undefined;
     const result = {
-      ...summarize(state.hits, plan.spans),
+      ...(analysis
+        ? {
+            ...analysis,
+            segments: analysis.segments.map((s) => ({
+              ...s,
+              receipt: threadReceipt(d.userId, job.roundId, s.thread),
+            })),
+            candidates: plan.tasks
+              .filter((t) => analysis.missing.includes(t.id))
+              .map(({ id, title, parentTask }) => ({
+                id,
+                title,
+                parentTask: parentTask ?? { id, title },
+              })),
+          }
+        : summarize(state.hits, plan.spans)),
       used: state.used,
       fallback: state.fallback,
       legacy: plan.legacy,
@@ -325,10 +421,11 @@ export async function upload(id: string, d: Device, body: z.infer<typeof uploadS
   } catch (e) {
     const status = body.failed
       ? 'incompatible'
-      : e instanceof ModelFailure ? e.message
-      : e instanceof AppError && e.statusCode === 422
-        ? 'empty'
-        : 'failed';
+      : e instanceof ModelFailure
+        ? e.message
+        : e instanceof AppError && e.statusCode === 422
+          ? 'empty'
+          : 'failed';
     await jobs.updateMany({ where, data: { status, result: {}, expiresAt: expiry(60000) } });
   }
   return {};

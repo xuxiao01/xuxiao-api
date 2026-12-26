@@ -349,7 +349,20 @@ model MianjingNotebookProblemType {
   @@map("mianjing_notebook_problem_types")
 }
 
+model MianjingThreadLink {
+  userId Int @map("user_id")
+  thread String
+  taskId String @map("task_id") @db.Uuid
+  task MianjingFocusTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([userId, thread])
+  @@index([taskId])
+  @@map("mianjing_thread_links")
+}
+
 model MianjingFocusTask {
+  attributionNote String? @map("attribution_note")
+  threadLinks MianjingThreadLink[]
   links MianjingProjectLink[]
   id          String                @id @default(uuid()) @db.Uuid
   userId      Int                   @map("user_id")

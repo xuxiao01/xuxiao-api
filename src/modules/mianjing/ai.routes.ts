@@ -16,6 +16,7 @@ import {
   type ProviderCredential,
 } from './ai-provider';
 import { createJob, submitSchema, stopJob } from './attribution-jobs';
+import { threadReceipt } from './thread-receipt';
 import { projectRef } from './focus-attribution';
 
 const routes: IRouter = Router();
@@ -178,9 +179,14 @@ routes.get('/focus-attributions/:id', async (req, res) => {
   });
   if (!job) throw new AppError(410, '分析已取消或授权已撤销，请检查 Mac 授权后重试');
   if (+job.expiresAt <= Date.now()) {
-    const reason = job.status === 'waiting' ? 'Mac 未响应，请检查客户端是否在线'
-      : job.status === 'preparing' ? '本机索引准备超时，请检查 Mac 索引状态'
-      : job.status === 'processing' ? '模型分析超时，请稍后重试' : '读取或传输超时，请重试';
+    const reason =
+      job.status === 'waiting'
+        ? 'Mac 未响应，请检查客户端是否在线'
+        : job.status === 'preparing'
+          ? '本机索引准备超时，请检查 Mac 索引状态'
+          : job.status === 'processing'
+            ? '模型分析超时，请稍后重试'
+            : '读取或传输超时，请重试';
     throw new AppError(410, reason);
   }
   res.json(success({ status: job.status, result: job.status === 'done' ? job.result : null }));
@@ -189,12 +195,73 @@ routes.delete('/focus-attributions/:id', async (req, res) => {
   await stopJob(req.user!.userId, idSchema.parse(req.params.id));
   res.json(success(null));
 });
+routes.get('/focus-project-links', async (req, res) => {
+  const userId = req.user!.userId;
+  const [projects, threads] = await Promise.all([
+    prisma.mianjingProjectLink.findMany({
+      where: { userId },
+      select: { projectRef: true, taskId: true },
+    }),
+    prisma.mianjingThreadLink.findMany({
+      where: { userId },
+      select: { thread: true, taskId: true },
+    }),
+  ]);
+  res.json(success({ projects, threads }));
+});
+
+async function mappingTarget(userId: number, taskId: string) {
+  const task = await prisma.mianjingFocusTask.findFirst({
+    where: {
+      id: taskId,
+      userId,
+      completedAt: null,
+      OR: [
+        { parent: { userId, completedAt: null } },
+        { parentId: null, children: { none: { completedAt: null } } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (!task) throw new AppError(404, '请选用当前账号的待办子任务或独立任务');
+}
+
+routes.put('/focus-project-links/threads/:ref', async (req, res) => {
+  const userId = req.user!.userId,
+    thread = projectRef.parse(req.params.ref);
+  const { taskId, roundId, receipt } = z
+    .object({ taskId: idSchema, roundId: idSchema.optional(), receipt: projectRef.optional() })
+    .strict()
+    .parse(req.body);
+  await mappingTarget(userId, taskId);
+  const where = { userId_thread: { userId, thread } };
+  if (roundId && receipt && receipt === threadReceipt(userId, roundId, thread)) {
+    await prisma.mianjingThreadLink.upsert({
+      where,
+      create: { userId, thread, taskId },
+      update: { taskId },
+    });
+  } else {
+    const updated = await prisma.mianjingThreadLink.updateMany({
+      where: { userId, thread },
+      data: { taskId },
+    });
+    if (!updated.count) throw new AppError(400, '请从本账号的分析结果中选择会话');
+  }
+  res.json(success(null));
+});
+routes.delete('/focus-project-links/threads/:ref', async (req, res) => {
+  await prisma.mianjingThreadLink.deleteMany({
+    where: { userId: req.user!.userId, thread: projectRef.parse(req.params.ref) },
+  });
+  res.json(success(null));
+});
+
 routes.put('/focus-project-links/:ref', async (req, res) => {
   const userId = req.user!.userId,
     ref = projectRef.parse(req.params.ref),
     taskId = idSchema.parse(req.body.taskId);
-  if (!(await prisma.mianjingFocusTask.findFirst({ where: { id: taskId, userId } })))
-    throw new AppError(404, '任务不可用');
+  await mappingTarget(userId, taskId);
   await prisma.mianjingProjectLink.upsert({
     where: { userId_projectRef: { userId, projectRef: ref } },
     create: { userId, projectRef: ref, taskId },

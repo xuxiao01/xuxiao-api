@@ -87,12 +87,13 @@ export const progressInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mastery'), mastery }).strict(),
 ]);
 
-export const taskInput = z.object({ title: name, parentId: idSchema.optional() }).strict();
+const attributionNote = z.string().trim().max(300).optional();
+export const taskInput = z.object({ attributionNote, title: name, parentId: idSchema.optional() }).strict();
 export const taskPatch = z
-  .object({ title: name.optional(), completed: z.boolean().optional() })
+  .object({ attributionNote, title: name.optional(), completed: z.boolean().optional() })
   .strict()
   .refine(
-    (value) => value.title !== undefined || value.completed !== undefined,
+    (value) => value.attributionNote !== undefined || value.title !== undefined || value.completed !== undefined,
     '至少提交一个修改字段',
   );
 

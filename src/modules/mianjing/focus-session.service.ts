@@ -1,3 +1,4 @@
+import { threadReceipt } from './thread-receipt';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type MianjingFocusSession } from '../../generated/client';
 import { prisma } from '../../lib/prisma';
@@ -108,7 +109,7 @@ function roundTasks({ items, parentTask }: Snapshot): { task?: Item; tasks?: Ite
   };
 }
 
-export async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: string[]): Promise<Snapshot> {
+export async function reviewTasks(tx: Prisma.TransactionClient, state: State, ids?: string[], crossGroup = false): Promise<Snapshot> {
   const snapshot = state.taskSnapshot as Snapshot;
   if (!ids) return snapshot;
   const { items, parentTask } = snapshot;
@@ -117,11 +118,25 @@ export async function reviewTasks(tx: Prisma.TransactionClient, state: State, id
   for (const item of items) {
     if (item.parentTask) parents.set(item.parentTask.id, item.parentTask);
   }
-  if (!parents.size || !items.length || items.length + ids.length > 1_000)
+  if ((!parents.size && !crossGroup) || !items.length || items.length + ids.length > 1_000)
     throw new AppError(400, '本轮不能补选这些子任务');
   const allIds = [...items.map(({ id }) => id), ...ids];
   if (new Set(allIds).size !== allIds.length) throw new AppError(400, '子任务不能重复');
 
+  if (crossGroup) {
+    const rows = await tx.mianjingFocusTask.findMany({
+      where: { userId: state.userId, id: { in: ids }, completedAt: null,
+        OR: [{parent: {userId:state.userId,completedAt:null}},
+             {parentId:null, children:{none:{completedAt:null}}}] },
+      select: {id:true,title:true,parent:{select:{id:true,title:true}}},
+    });
+    if (rows.length !== ids.length) throw new AppError(400, '补选任务已不可用，请移除后重试');
+    const byId = new Map(rows.map(({parent,...row})=>[row.id,{...row,parentTask:parent ?? row}]));
+    return {items:[
+      ...items.map(item=>({...item,parentTask:item.parentTask ?? parentTask ?? {id:item.id,title:item.title}})),
+      ...ids.map(id=>byId.get(id)!),
+    ]};
+  }
   const children = await tx.mianjingFocusTask.findMany({
     where: { id: { in: ids }, userId: state.userId, parentId: { in: [...parents.keys()] }, completedAt: null },
     select: { id: true, title: true, parentId: true },
@@ -350,8 +365,8 @@ export async function applyFocusAction(
       }
       case 'save': {
         requirePhase(currentPhase === 'review');
-        const candidate = pendingRecord(state, await reviewTasks(tx, state, input.additionalTaskIds));
-        if (state.selectionMode === 'multi') {
+        const candidate = pendingRecord(state, await reviewTasks(tx, state, input.additionalTaskIds, input.crossGroup));
+        if (state.selectionMode === 'multi' || input.crossGroup) {
           const rows = candidate.allocations;
           const shares = new Map(input.taskShares?.map(({ id, percent }) => [id, percent]));
           if (input.shares || !rows || !input.taskShares || shares.size !== input.taskShares.length ||
@@ -376,6 +391,16 @@ export async function applyFocusAction(
           validRange(state, input.fromMs, input.toMs, candidate.elapsedMs);
           candidate.openedAt = input.fromMs;
           candidate.endedAt = input.toMs;
+        }
+        const targets = new Set((candidate.allocations ?? (candidate.task ? [candidate.task] : [])).map(t=>t.id));
+        for (const {thread,receipt,taskId} of input.corrections ?? []) {
+          if (!targets.has(taskId) || receipt !== threadReceipt(userId,input.roundId,thread))
+            throw new AppError(400,'会话纠正与本轮不符');
+          const task = await tx.mianjingFocusTask.findFirst({where:{id:taskId,userId,completedAt:null}});
+          if (!task) throw new AppError(409,'纠正任务已失效');
+          await tx.mianjingThreadLink.upsert({
+            where:{userId_thread:{userId,thread}},create:{userId,thread,taskId},update:{taskId},
+          });
         }
         record = recordView(await save(tx, state, candidate));
         state = await clear(tx, state);

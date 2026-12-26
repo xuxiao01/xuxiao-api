@@ -299,11 +299,12 @@ export async function updateProgress(
   });
 }
 
-function taskView({ id, title, parentId, createdAt, completedAt }: MianjingFocusTask) {
+function taskView({ id, attributionNote, title, parentId, createdAt, completedAt }: MianjingFocusTask) {
   return {
     id,
     title,
     parentId,
+    ...(attributionNote && { attributionNote }),
     createdAt: createdAt.getTime(),
     completedAt: completedAt?.getTime() ?? null,
   };
@@ -319,7 +320,7 @@ export async function listTasks(userId: number) {
 
 export async function createTask(
   userId: number,
-  { title, parentId }: { title: string; parentId?: string },
+  { title, parentId, attributionNote }: { title: string; parentId?: string; attributionNote?: string },
 ) {
   return write(userId, async (tx) => {
     if (parentId) {
@@ -330,7 +331,7 @@ export async function createTask(
       if (parent.parentId) throw new AppError(409, '任务最多支持两层');
       if (parent.completedAt) throw new AppError(409, '请先恢复父任务');
     }
-    return taskView(await tx.mianjingFocusTask.create({ data: { userId, title, parentId } }));
+    return taskView(await tx.mianjingFocusTask.create({ data: { userId, title, parentId, attributionNote } }));
   });
 }
 
@@ -362,6 +363,7 @@ export async function updateTask(userId: number, id: string, input: TaskPatch) {
     }
     const data = {
       title: input.title ?? task.title,
+      attributionNote: input.attributionNote ?? task.attributionNote,
       completedAt:
         input.completed === undefined
           ? task.completedAt

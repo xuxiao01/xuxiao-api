@@ -27,6 +27,12 @@ export const sessionAction = z.discriminatedUnion('action', [
     ...change,
     roundId: idSchema,
     elapsedMs: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER),
+    crossGroup: z.literal(true).optional(),
+    corrections: z.array(z.object({
+      taskId: idSchema,
+      thread: z.string().regex(/^[a-f0-9]{64}$/),
+      receipt: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict()).max(100).optional(),
     additionalTaskIds: z.array(idSchema).min(1).max(999).optional(),
     taskShares: z.array(z.object({
       id: idSchema, percent: z.number().int().min(0).max(100),
