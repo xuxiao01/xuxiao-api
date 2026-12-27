@@ -167,6 +167,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     );
     await control.query('DELETE FROM "User" WHERE id=9');
 
+    await control.query(readFileSync(resolve(
+      'prisma/migrations/20261227000000_focus_records_revision/migration.sql',
+    ), 'utf8'));
     vi.stubEnv('DATABASE_URL', databaseUrl!);
     vi.stubEnv('JWT_SECRET', 'mianjing-isolated-test-secret-only');
     vi.stubEnv('MIANJING_ADMIN_USER_ID', '2');
@@ -212,8 +215,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     if (db) await db.$disconnect();
     if (createdTables) {
       await control.query('ROLLBACK');
+      await control.query('DROP FUNCTION IF EXISTS mianjing_bump_focus_history() CASCADE');
       await control.query(
-        `DROP TABLE IF EXISTS mianjing_thread_links, mianjing_ai_configs, mianjing_focus_attribution_jobs, mianjing_focus_project_links, mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problem_types, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
+        `DROP TABLE IF EXISTS mianjing_focus_history_versions, mianjing_thread_links, mianjing_ai_configs, mianjing_focus_attribution_jobs, mianjing_focus_project_links, mianjing_memos, mianjing_focus_devices, mianjing_focus_sessions, mianjing_focus_records, mianjing_focus_tasks, mianjing_notebook_problem_types, mianjing_notebook_problems, mianjing_notebook_types, mianjing_notebooks, mianjing_occurrences, mianjing_questions, mianjing_companies, "User" CASCADE`,
       );
       for (const name of [
         'MianjingCategory',
@@ -236,6 +240,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     await db.mianjingFocusDevice.deleteMany();
     await db.mianjingFocusSession.deleteMany();
     await db.mianjingFocusRecord.deleteMany();
+    await db.mianjingFocusHistoryVersion.deleteMany();
     await db.mianjingFocusTask.deleteMany();
     await db.mianjingNotebook.deleteMany();
     await db.mianjingNotebookType.deleteMany();
@@ -640,8 +645,13 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     };
     const path = '/focus-records/' + randomUUID();
     await request('PATCH', taskPath, { title: '复习动态规划' });
+    const version = async () => (await request('GET', '/focus-session')).body.data.recordsRevision;
+    expect(await version()).toBe('0');
     const saves = await Promise.all([request('PUT', path, input), request('PUT', path, input)]);
     expect(saves.map((result) => result.status).sort()).toEqual([200, 201]);
+    expect(await version()).toBe('1');
+    expect((await request('GET', '/focus-records?versioned=1')).body.data)
+      .toEqual({ records: [saves[0]?.body.data], recordsRevision: '1' });
     expect(saves[0]?.body.data).toEqual(saves[1]?.body.data);
     expect(saves[0]?.body.data).toMatchObject({
       elapsedMs: input.elapsedMs,
@@ -653,6 +663,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       id: null,
       title: '复习数组',
     });
+    expect(await version()).toBe('2');
     const afterRemoval = await request('PUT', '/focus-records/' + randomUUID(), input);
     expect(afterRemoval).toMatchObject({
       status: 201,
@@ -660,6 +671,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     });
 
     expect((await request('DELETE', path)).status).toBe(200);
+    expect(await version()).toBe('4');
     expect((await request('PUT', path, input)).status).toBe(410);
     expect((await request('GET', '/focus-records')).body.data).toHaveLength(1);
     expect(await db.mianjingFocusRecord.count({ where: { deletedAt: { not: null } } })).toBe(1);
@@ -904,6 +916,9 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
     const records = (await request('GET', '/focus-records')).body.data;
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ id: roundId, elapsedMs: 6000 });
+    expect(results.map(r => r.body.data.session.recordsRevision)).toEqual(['1', '1']);
+    expect((await request('GET', '/focus-records?versioned=1')).body.data)
+      .toEqual({ records, recordsRevision: '1' });
   });
 
   it('跨组专注校验归属、锁定父任务、按 ID 补选并只保存一条记录', async () => {
@@ -1153,6 +1168,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
   it('后台归因按片段补算，重放回执和重复点击不重复计费', async () => {
     const provider=loadBuilt('../dist/modules/mianjing/ai-provider');
     const {turnKey}=loadBuilt('../dist/modules/mianjing/attribution-batches');
+    const timings = vi.spyOn(console, 'info').mockImplementation(() => {});
     const seen:number[]=[];
     let fail=true;
     const mock=vi.spyOn(provider,'complete').mockImplementation(async(_row,_prompt,input)=>{
@@ -1281,7 +1297,13 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       await worker.recover();
       expect(await db.mianjingAttributionJob.count()).toBe(0);
 
-    } finally {mock.mockRestore()}
+      const metrics = timings.mock.calls.filter(([name]) => name === 'focus-analysis').map(([, data]) => data);
+      expect(metrics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ reason: 'model_timeout', modelMs: expect.any(Number) }),
+        expect.objectContaining({ reason: 'ok', prepareMs: expect.any(Number) }),
+      ]));
+      expect(JSON.stringify(metrics)).not.toContain('sample 0');
+    } finally {timings.mockRestore(); mock.mockRestore()}
   },20000);
 
   it('V2 单任务识别跨组遗漏，保存前不记忆，按账号校验纠正与新增任务', async () => {
@@ -1389,7 +1411,8 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       expect(response.body.data).toHaveLength(1);
       expect(response.body.data[0]).toMatchObject({ elapsedMs: 60_000, endedAt: +openedAt + 60_000 });
     }
-    expect((await request('GET', '/focus-session')).body.data.phase).toBe('idle');
+    expect((await request('GET', '/focus-session')).body.data)
+      .toMatchObject({ phase: 'idle', recordsRevision: '1' });
   });
 
   it('公开就绪检查包含版本，配置缺失时 503 且不泄漏信息', async () => {
@@ -1517,6 +1540,7 @@ suite('面经 API：独立空 PostgreSQL 测试库', () => {
       'mianjing_companies',
       'mianjing_focus_attribution_jobs',
       'mianjing_focus_devices',
+      'mianjing_focus_history_versions',
       'mianjing_focus_project_links',
       'mianjing_focus_records',
       'mianjing_focus_sessions',

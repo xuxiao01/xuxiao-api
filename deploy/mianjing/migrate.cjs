@@ -17,6 +17,7 @@ const allowed = new Set([
   '20261217000000_notebook_problem_tags',
   '20261226000000_focus_ai',
   '20261226010000_focus_intent',
+  '20261227000000_focus_records_revision',
 ]);
 const digest = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 

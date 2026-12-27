@@ -96,7 +96,10 @@ router.delete('/focus-tasks/:id', async (req, res) => {
 router.get('/focus-records', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   await focusSession(owner(req));
-  res.json(success(await personal.listRecords(owner(req))));
+  const data = req.query.versioned === '1'
+    ? await personal.historySnapshot(owner(req))
+    : await personal.listRecords(owner(req));
+  res.json(success(data));
 });
 router.put('/focus-records/:id', async (req, res) => {
   const { created, record } = await personal.saveRecord(

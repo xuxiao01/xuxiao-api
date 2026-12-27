@@ -431,8 +431,23 @@ export function recordView(record: MianjingFocusRecord) {
   };
 }
 
-export async function listRecords(userId: number) {
-  const rows = await prisma.mianjingFocusRecord.findMany({
+type HistoryReader = Pick<Prisma.TransactionClient, 'mianjingFocusHistoryVersion'>;
+
+export async function recordsRevision(db: HistoryReader, userId: number) {
+  const row = await db.mianjingFocusHistoryVersion.findUnique({ where: { userId } });
+  return String(row?.revision ?? 0);
+}
+
+export function historySnapshot(userId: number) {
+  // A racing save must never give an older list a newer revision.
+  return prisma.$transaction(async (tx) => ({
+    recordsRevision: await recordsRevision(tx, userId),
+    records: await listRecords(userId, tx),
+  }), { isolationLevel: 'RepeatableRead' });
+}
+
+export async function listRecords(userId: number, db: Pick<Prisma.TransactionClient, 'mianjingFocusRecord'> = prisma) {
+  const rows = await db.mianjingFocusRecord.findMany({
     where: { userId, deletedAt: null },
     orderBy: [{ endedAt: 'desc' }, { id: 'asc' }],
   });

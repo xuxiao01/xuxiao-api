@@ -203,9 +203,11 @@ async function processBatches(job: Job, p: Progress, buf: BufferState) {
     const history = earlier
       .slice(earlier.map((v) => !!v.hits).lastIndexOf(false) + 1)
       .flatMap((v) => v.hits ?? []);
+    const preparing = performance.now();
     const { input, parse } = await prepareInput({ userId: job.userId }, plan, events, {
       hits: history,
     });
+    const prepareMs = Math.round(performance.now() - preparing);
     const bytes = Buffer.byteLength(input);
     if (bytes > 160000) throw new AttemptError('oversized', 0, !p.compact || b.keys.length <= 10);
     for (let i = 0; i < plan.configs.length; i++) {
@@ -221,6 +223,7 @@ async function processBatches(job: Job, p: Progress, buf: BufferState) {
       const started = Date.now();
       if (started >= p.deadline! || signal.aborted) throw conflict();
       const timeout = AbortSignal.timeout(Math.min(78000, p.deadline! - started));
+      const modelStarted = performance.now();
       let reason = 'ok';
       try {
         const output = await complete(row, v2Prompt, input, AbortSignal.any([signal, timeout]));
@@ -260,6 +263,8 @@ async function processBatches(job: Job, p: Progress, buf: BufferState) {
           attempt: b.attempts,
           slot,
           bytes,
+          prepareMs,
+          modelMs: Math.round(performance.now() - modelStarted),
           ms: Date.now() - started,
           reason,
         });

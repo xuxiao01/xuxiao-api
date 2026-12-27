@@ -26,6 +26,10 @@ class ClassifierTests(unittest.TestCase):
         migration = 'prisma/migrations/20261226010000_focus_intent/migration.sql'
         self.assertEqual(classify('feat(mianjing): 归因映射', ['prisma/schema.prisma', migration]), 'mianjing')
 
+    def test_focus_history_revision_uses_isolated_deploy(self):
+        migration = 'prisma/migrations/20261227000000_focus_records_revision/migration.sql'
+        self.assertEqual(classify('perf(mianjing): 专注历史按需同步', ['prisma/schema.prisma', migration]), 'mianjing')
+
     def test_problem_tags_migration_uses_isolated_deploy(self):
         migration = 'prisma/migrations/20261217000000_notebook_problem_tags/migration.sql'
         self.assertEqual(classify('feat(mianjing): 做题本多标签', ['prisma/schema.prisma', migration]), 'mianjing')

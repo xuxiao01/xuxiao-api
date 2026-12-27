@@ -19,6 +19,7 @@ export async function health(_req: Request, res: Response) {
     await prisma.$queryRaw`SELECT (SELECT COUNT(*) FROM mianjing_questions) AS questions,
       (SELECT COUNT(*) FROM mianjing_companies) AS companies,
       (SELECT COUNT(*) FROM mianjing_occurrences) AS occurrences`;
+    await prisma.$queryRaw`SELECT user_id, revision FROM mianjing_focus_history_versions LIMIT 0`;
     await prisma.$queryRaw`SELECT tasks.parent_id, records.allocations, records.parent_task
       FROM mianjing_notebooks, mianjing_notebook_types, mianjing_notebook_problems,
       mianjing_focus_tasks AS tasks, mianjing_focus_records AS records LIMIT 0`;

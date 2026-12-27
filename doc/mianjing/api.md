@@ -210,7 +210,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 | POST /focus-tasks | 提交 title 和可选 parentId。父任务必须是同账号一级待办任务。 |
 | PATCH /focus-tasks/:id | 提交 title 或布尔值 completed，返回更新后的任务。 |
 | DELETE /focus-tasks/:id | 有子任务时返回 409。删除任务后保留历史任务名称及父任务快照。 |
-| GET /focus-records | 按结束时间倒序返回有效记录。 |
+| GET /focus-records | 按结束时间倒序返回有效记录。默认返回数组，传 `?versioned=1` 返回同一快照中的 `{ recordsRevision, records }`。 |
 | PUT /focus-records/:id | 路径使用客户端生成的本轮 UUID。提交毫秒时间戳 openedAt、endedAt、实际 elapsedMs、mode、status。单任务可提交 task（id、title），多任务提交 allocations（每项包含 id、title、percent，比例合计 100）。为子任务计时时可附 parentTask（id、title）。服务端结算并返回 reward。初次保存返回 201，重复提交返回原记录和 200。 |
 | DELETE /focus-records/:id | 从明细和统计移除此轮。已删除 ID 的旧 PUT 返回 410。 |
 
@@ -232,7 +232,7 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 | 方法与路径 | 行为 |
 |---|---|
-| GET /focus-session | 返回账号当前阶段、版本、服务器时间、设置和本轮快照。 |
+| GET /focus-session | 返回账号当前阶段、版本、服务器时间、设置和本轮快照。额外的 `recordsRevision` 是账号历史版本字符串，与操作所用的 `revision` 独立。 |
 | POST /focus-session/actions | 提交动作和当前 `revision`。暂停、继续、结束、确认和放弃附带 `roundId`。冲突返回 409，客户端先刷新状态。 |
 | POST /focus-devices/authorize | 管理员在网页确认 PKCE `challenge`，授权五分钟内可兑换一次。 |
 | POST /focus-devices/exchange | Mac 使用仅存于自身内存的 `verifier` 换取设备凭据，待确认或已经使用时返回 404。 |
@@ -402,3 +402,10 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 对可见回复后的学习追问，最多向后检查 30 分钟。按回复长度和复述信号估算阅读区间，每次最多 12 分钟。普通讨论的上下文最多延伸 5 分钟。短指令及确认打断延伸，模型执行时间不单独计入。并发活动共用时间，普通推断与直接交互或连续阅读重叠时权重减半。所有区间都在有效专注段内截断。
 
 分段新增可选字段 `studyMs`（推断的连续阅读毫秒数）、`instructions`（短指令和确认数）和 `recovered`（补回的消息数）。分段权重用于对未锁定的剩余比例做归一化，不代表实测分钟数。不保存回复正文。
+
+
+### 历史同步与兼容性
+
+先部署 `20261227000000_focus_records_revision` 迁移，再发布 API 和网页。旧记录无需回填。历史表触发器与记录变更在同一事务内更新账号版本，首次变更前版本为字符串 `"0"`。多次更新可能跳过多个版本，客户端仅比较是否相等。历史读取成功后才使用响应携带的版本，读取失败时保留之前的数据。
+
+回退时先恢复旧网页和服务，可保留新增的表和触发器。旧接口返回数组或会话缺少历史版本时，网页兼容原轮询。若停用触发器，恢复后须让客户端重新获取历史。数据库迁移及回退需先在隔离库中验证。

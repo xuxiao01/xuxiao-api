@@ -51,6 +51,7 @@ model User {
   mianjingFocusTasks         MianjingFocusTask[]
   mianjingFocusRecords       MianjingFocusRecord[]
   mianjingFocusSession       MianjingFocusSession?
+  mianjingFocusHistoryVersion MianjingFocusHistoryVersion?
   mianjingFocusDevices       MianjingFocusDevice[]
 }
 
@@ -400,6 +401,14 @@ model MianjingFocusRecord {
   @@index([userId, endedAt(sort: Desc), id], map: "mianjing_focus_records_owner_order_idx")
   @@index([taskId])
   @@map("mianjing_focus_records")
+}
+
+model MianjingFocusHistoryVersion {
+  userId   Int    @id @map("user_id")
+  revision BigInt @default(0)
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mianjing_focus_history_versions")
 }
 
 model MianjingFocusSession {

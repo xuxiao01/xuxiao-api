@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma, type MianjingFocusSession } from '../../generated/client';
 import { prisma } from '../../lib/prisma';
 import { AppError } from '../../utils/app-error';
-import { recordView, rewardCode, write } from './personal.service';
+import { recordsRevision, recordView, rewardCode, write } from './personal.service';
 import type { SessionAction } from './focus-session.schema';
 
 const minuteMs = 60_000;
@@ -175,13 +175,14 @@ function pendingRecord(session: State, snapshot = session.taskSnapshot as Snapsh
   };
 }
 
-async function view(db: Reader, session: State, now: Date) {
+async function view(db: Reader & Pick<Prisma.TransactionClient, 'mianjingFocusHistoryVersion'>, session: State, now: Date) {
   const currentPhase = phase(session);
   const selection = currentPhase === 'idle' ? await taskSelection(db, session) : null;
   const snapshot = session.taskSnapshot as Snapshot | null;
   const pending = currentPhase === 'review' ? pendingRecord(session) : null;
   return {
     revision: session.revision,
+    recordsRevision: await recordsRevision(db, session.userId),
     serverNow: +now,
     statsTimeZone,
     phase: currentPhase,
