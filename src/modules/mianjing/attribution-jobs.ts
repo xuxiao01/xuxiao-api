@@ -1,6 +1,7 @@
+import { isAttributionEnabled } from './attribution-feature';
 import { prepareInput } from './attribution-input';
 import { initial, missing, type Progress } from './attribution-batches';
-import { receive, interrupt, recover, activeStatuses } from './attribution-worker';
+import { receive, interrupt, recover, cleanExpiredJobs, activeStatuses } from './attribution-worker';
 import { attachReplies, estimate, v2Prompt } from './attribution-v2';
 import { threadReceipt } from './thread-receipt';
 import { randomUUID } from 'node:crypto';
@@ -51,7 +52,8 @@ const batchBudgetMs = 85_000;
 const attemptBudgetMs = 40_000;
 const modelBudgetMs = 120_000;
 // Expired entries are inaccessible immediately, including when a client disappears.
-const cleanup = setInterval(() => void recover().catch(() => {}), 10000);
+const maintainJobs = isAttributionEnabled() ? recover : cleanExpiredJobs;
+const cleanup = setInterval(() => void maintainJobs().catch(() => {}), 10000);
 cleanup.unref();
 
 export async function createJob(userId: number, data: z.infer<typeof submitSchema>) {

@@ -1,3 +1,4 @@
+import { isAttributionEnabled } from './attribution-feature';
 import type { MianjingAttributionJob as Job } from '../../generated/client';
 import { prisma } from '../../lib/prisma';
 import { AppError } from '../../utils/app-error';
@@ -111,7 +112,7 @@ function suggestion(job: Job, p: Progress) {
 function terminal(job: Job, p: Progress) {
   if (!p.keepUntil) p.keepUntil = Date.now() + retention;
   const complete = p.last && !p.reason && !missing(p).length && p.batches.every((b) => b.hits);
-  const usable = suggestion(job, p);
+  const usable = isAttributionEnabled() ? suggestion(job, p) : null;
   if (!usable && !p.reason) p.reason = p.batches.find((b) => b.error)?.error ?? 'empty';
   return {
     status: usable ? (complete ? 'done' : 'partial') : 'failed',
@@ -493,6 +494,11 @@ export async function recover() {
       data: terminal(job, state),
     });
   }
+  await cleanExpiredJobs();
+}
+
+// Retain the original expiry policy even when no work can be claimed.
+export async function cleanExpiredJobs() {
   const expired = await jobs.findMany({ where: { expiresAt: { lte: new Date() } }, take: 100 });
   for (const job of expired) {
     if (

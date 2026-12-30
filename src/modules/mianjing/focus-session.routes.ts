@@ -1,3 +1,4 @@
+import { isAttributionEnabled } from './attribution-feature';
 import { present } from './attribution-worker';
 import { heartbeat, queueWorkspace, workspaceCommand } from './workspace';
 import { randomUUID } from 'node:crypto';
@@ -39,6 +40,12 @@ routes.get('/focus-session', authenticateFocus, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const d = res.locals.focusDevice;
   const session = await focusSession(focusOwner(req, d));
+  if (!isAttributionEnabled()) {
+    // An older Mac erases its index if the grant changes. Echo only its existing
+    // marker, without any jobs, workspace capability or indexing commands.
+    res.json(success({ ...session, ...(d?.aiGrant && { aiGrant: d.aiGrant }) }));
+    return;
+  }
   const job = d?.aiGrant && session.pending && await prisma.mianjingAttributionJob.findFirst({
     where: { deviceId: d.id, grant: d.aiGrant, roundId: session.pending.id, revision: session.revision,
       status: { in: ['waiting', 'preparing', 'reading', 'processing'] }, expiresAt: { gt: new Date() } },

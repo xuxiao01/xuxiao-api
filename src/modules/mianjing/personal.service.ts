@@ -1,3 +1,4 @@
+import { isAttributionEnabled } from './attribution-feature';
 import type {
   MianjingFocusRecord,
   MianjingFocusTask,
@@ -304,7 +305,7 @@ function taskView({ id, attributionNote, title, parentId, createdAt, completedAt
     id,
     title,
     parentId,
-    ...(attributionNote && { attributionNote }),
+    ...(isAttributionEnabled() && attributionNote && { attributionNote }),
     createdAt: createdAt.getTime(),
     completedAt: completedAt?.getTime() ?? null,
   };
@@ -331,7 +332,9 @@ export async function createTask(
       if (parent.parentId) throw new AppError(409, '任务最多支持两层');
       if (parent.completedAt) throw new AppError(409, '请先恢复父任务');
     }
-    return taskView(await tx.mianjingFocusTask.create({ data: { userId, title, parentId, attributionNote } }));
+    return taskView(await tx.mianjingFocusTask.create({
+      data: { userId, title, parentId, attributionNote: isAttributionEnabled() ? attributionNote : undefined },
+    }));
   });
 }
 
@@ -363,7 +366,7 @@ export async function updateTask(userId: number, id: string, input: TaskPatch) {
     }
     const data = {
       title: input.title ?? task.title,
-      attributionNote: input.attributionNote ?? task.attributionNote,
+      attributionNote: isAttributionEnabled() ? input.attributionNote : undefined,
       completedAt:
         input.completed === undefined
           ? task.completedAt

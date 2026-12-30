@@ -141,7 +141,7 @@ class ReadinessTests(unittest.TestCase):
         sha = 'a' * 40
         health = {
             'status': 'ready', 'apiVersion': 1, 'commit': sha,
-            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1', 'focus-ai-v1', 'focus-ai-v2'],
+            'capabilities': ['personal-data-v1', 'focus-allocations-v1', 'focus-subtasks-v1', 'focus-account-v1', 'focus-multi-parent-v1', 'memos-v1', 'notebook-tags-v1', 'ai-configs-v1'],
         }
         guest = {'role': 'guest', 'user': None, 'isAdmin': False, 'canEdit': False}
         responses = [{'data': health}, {'data': {'token': 'test-token'}}, {'data': guest}, {}, {}]

@@ -1,3 +1,4 @@
+import { isAttributionEnabled } from './attribution-feature';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { AppError } from '../../utils/app-error';
@@ -23,10 +24,12 @@ type Entry = {
   pending?: { id: string; action: z.infer<typeof command>; expires: number };
 };
 const live = new Map<string, Entry>();
-const cleanup = setInterval(() => {
-  for (const [id, item] of live) if (Date.now() - item.seen > 60000) live.delete(id);
-}, 60000);
-cleanup.unref();
+if (isAttributionEnabled()) {
+  const cleanup = setInterval(() => {
+    for (const [id, item] of live) if (Date.now() - item.seen > 60000) live.delete(id);
+  }, 60000);
+  cleanup.unref();
+}
 
 function active(d: Device) {
   const item = live.get(d.id);

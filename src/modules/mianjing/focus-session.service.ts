@@ -1,3 +1,4 @@
+import { isAttributionEnabled } from './attribution-feature';
 import { threadReceipt } from './thread-receipt';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type MianjingFocusSession } from '../../generated/client';
@@ -228,7 +229,9 @@ export function validRange(session: State, from: number, to: number, elapsed: nu
 }
 
 async function clear(tx: Prisma.TransactionClient, session: State) {
-  if (session.roundId) await tx.mianjingAttributionJob.deleteMany({ where: { roundId: session.roundId } });
+  if (isAttributionEnabled() && session.roundId) {
+    await tx.mianjingAttributionJob.deleteMany({ where: { roundId: session.roundId } });
+  }
   return persist(tx, session, { ...idleRound, spans: Prisma.DbNull, taskSnapshot: Prisma.DbNull });
 }
 
@@ -394,7 +397,8 @@ export async function applyFocusAction(
           candidate.endedAt = input.toMs;
         }
         const targets = new Set((candidate.allocations ?? (candidate.task ? [candidate.task] : [])).map(t=>t.id));
-        for (const {thread,receipt,taskId} of input.corrections ?? []) {
+        const corrections = isAttributionEnabled() ? input.corrections : undefined;
+        for (const { thread, receipt, taskId } of corrections ?? []) {
           if (!targets.has(taskId) || receipt !== threadReceipt(userId,input.roundId,thread))
             throw new AppError(400,'会话纠正与本轮不符');
           const task = await tx.mianjingFocusTask.findFirst({where:{id:taskId,userId,completedAt:null}});

@@ -335,9 +335,13 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 
 版本过期、重复撕下、编辑已撕下便签或永久删除未撕下便签返回 409。前端应保留未提交草稿并重新获取详情，让用户确认后再保存，避免用旧内容覆盖其他设备的新修改。新建请求超时后先刷新列表，避免重复创建。
 
-## 专注归因与 AI 模型管理
+## AI 模型管理与手动分配
 
-执行 20261226000000_focus_ai 增量迁移并重新生成 Prisma 客户端。部署环境单独注入 MIANJING_AI_MASTER_KEY，使用随机 32 字节的 Base64 编码。该值与密文分开备份，替换前需重加密已有密钥。缺失时普通计时照常可用。服务仅支持可解析到公网 IPv4 的 HTTPS 地址，不跟随跳转。对话经过本机过滤后仍可能含业务信息，禁用反向代理和 APM 的请求体、响应体和认证头采样。
+当前版本暂停 AI 归因，无需为这次变更迁移或重算数据。模型管理就绪时，`/health` 返回 `ai-configs-v1`，不再声明 `focus-ai-v1` 和 `focus-ai-v2`。计时、手动分配、起止校正和设备登录不依赖归因。旧任务改名保留原有归因说明，结算忽略旧草稿中的会话纠正。
+
+归因和项目映射路径、设备索引及归因授权接口统一返回 HTTP 410。已配对的旧 Mac 仍可收到自己的原有 `aiGrant` 标记以保留本地索引，不再收到工作指令。服务端停止恢复、补算和生成建议，临时作业沿用原有到期清理。若将来恢复归因，需重新获得对话发送许可，不能沿用模型连接测试的确认。
+
+首次部署需执行 20261226000000_focus_ai 增量迁移并重新生成 Prisma 客户端。部署环境单独注入 MIANJING_AI_MASTER_KEY，使用随机 32 字节的 Base64 编码。该值与密文分开备份，替换前需重加密已有密钥。缺失时普通计时照常可用。服务仅支持可解析到公网 IPv4 的 HTTPS 地址，不跟随跳转。对话经过本机过滤后仍可能含业务信息，禁用反向代理和 APM 的请求体、响应体和认证头采样。
 
 下列路径均相对 /api/mianjing。网页登录需要管理员账号。设备请求需独立的配对凭据。
 
@@ -346,6 +350,11 @@ companyIds 可以清空，不影响来源记录或次数。已停用且当前仍
 - POST /ai/models 按 OpenAI 兼容协议请求服务商的 GET /models，返回去重排序的 models 数组。POST /ai/test 额外传 model，发送固定 ping 测试 Chat Completions 并返回 ms。测试可能消耗额度。列表中的模型不一定都支持对话。
 - 两个接口均需管理员身份。请求体传 baseUrl 和临时 key，或传 baseUrl 和已启用、已授权的本人配置 id。保存的密钥仅能用于原地址。两种操作都不写配置、不读取对话、不自动切换备用模型。上游错误不会原样返回。
 - GET /ai/configs 返回按优先级排序的配置和尾号。POST /ai/configs 新增，PATCH /ai/configs/:id 修改（原地址不变时可省略 key），DELETE 删除。更换地址需新密钥和接收方确认。PUT /ai/configs/order 提交完整的 ids 数组。POST /ai/configs/:id/test 使用固定测试消息，返回 ms。
+
+### 已停用的归因协议（保留供维护）
+
+以下归因接口和本机工作空间说明记录停用前的行为。
+
 - Mac 使用 POST 或 DELETE /focus-attributions/device/grant 开启或关闭授权。网页可用 DELETE /focus-devices/:id/attribution 单独撤销。GET /focus-devices 的 attribution 表示是否授权。
 - 兼容模式（未传 background）下，POST /focus-attributions 创建分析，返回 202 和 jobId。GET /focus-attributions/:id 查询，DELETE 取消。只接受当前 review 轮次，有效期内设备有 15 秒领取。索引客户端准备时间最多 300 秒，普通读取最多 120 秒，首个分块进入模型处理后另计 120 秒，后续分块不延长截止时间。仅在摘要成功后返回结构化结果，五分钟过期，结算和撤销会清理。
 - Mac 在计时同步收到 aiWaiting 后，携带 grant 调用 POST /focus-attributions/device/claim。按返回的 spans 检索，使用 POST /focus-attributions/device/:id/evidence 逐块提交 grant、ticket、events、last。每块消耗一次 ticket。关闭授权、草稿变化或上传失败时放弃本次结果。
